@@ -44,7 +44,7 @@ class DatabaseUtils:
 
     # Layer 2 operations (separate collection)
     get_layer2_entries = staticmethod(Layer2Utils.get_layer2_entries)
-    get_layer2_entry = staticmethod(Layer2Utils.get_layer2_entry)
+    get_layer2_entry_by_segment = staticmethod(Layer2Utils.get_layer2_entry_by_segment)
     create_layer2_entry = staticmethod(Layer2Utils.create_layer2_entry)
     delete_available_layer2_entry = staticmethod(Layer2Utils.delete_available_layer2_entry)
     find_layer2_allocation = staticmethod(Layer2Utils.find_layer2_allocation)

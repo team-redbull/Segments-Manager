@@ -235,8 +235,13 @@ class Layer2SegmentPair(BaseModel):
 
 
 class Layer2Entry(BaseModel):
-    """A layer 2 entry as created (POST /api/layer2-segments): one storage
-    system and its VLAN/subnet pairs.
+    """A layer 2 entry as created (POST /api/layer2-segments): one set of
+    VLAN/subnet pairs on a storage system.
+
+    A storage system (e.g. one PowerFlex cluster) serves many OpenShift
+    clusters, so the same storage_name appears on many entries. Each subnet is
+    unique across all layer 2 entries, and any of an entry's subnets
+    identifies it.
 
     How many pairs are required is a rule of the vendor (LAYER2_VENDOR_PROFILES
     — PowerFlex needs 4), checked by the service. There is no status, cluster
@@ -245,7 +250,7 @@ class Layer2Entry(BaseModel):
     """
     vendor: Layer2Vendor = Field(..., description="Storage vendor", examples=["PowerFlex"])
     site: str = Field(..., description="Site name (must be one of the configured sites)", examples=["site1"])
-    storage_name: str = Field(..., description="Storage system name — unique, the entry's identifier", examples=["pflex-s1-01"])
+    storage_name: str = Field(..., description="Storage system name (shared by every entry on that storage system)", examples=["pflex-s1-01"])
     segments: List[Layer2SegmentPair] = Field(..., min_length=1, description="The entry's VLAN/subnet pairs")
 
     model_config = {
@@ -271,20 +276,24 @@ class Layer2Entry(BaseModel):
 class Layer2AllocationRequest(BaseModel):
     """Request for POST /api/layer2-segments/allocate.
 
-    Takes any Available entry of `vendor` at `site`. Idempotent per
-    (cluster_name, site, vendor): a cluster that already holds one gets the
-    same entry back — or 409 if it was allocated for a different owner.
+    Takes any Available entry on the named storage system (of `vendor`, at
+    `site`). A cluster may connect to many storage systems, even of one vendor,
+    but to each through one entry: allocate is idempotent per (cluster_name,
+    site, storage_name) — asking again returns the same entry, or 409 if it was
+    allocated for a different owner.
     """
-    cluster_name: str = Field(..., description="Cluster the storage is allocated to", examples=["ocp4-prod-a"])
+    cluster_name: str = Field(..., description="Cluster the segments are allocated to", examples=["ocp4-prod-a"])
     site: str = Field(..., description="Site to allocate at", examples=["site1"])
-    vendor: Layer2Vendor = Field(..., description="Storage vendor to allocate", examples=["PowerFlex"])
-    owner: Layer2Owner = Field(..., description="Who the storage is allocated for", examples=["OCP"])
+    vendor: Layer2Vendor = Field(..., description="Storage vendor", examples=["PowerFlex"])
+    storage_name: str = Field(..., description="Storage system to connect the cluster to", examples=["pflex-s1-01"])
+    owner: Layer2Owner = Field(..., description="Who the segments are allocated for", examples=["OCP"])
 
     model_config = {
         "extra": "forbid",
         "json_schema_extra": {
             "examples": [
-                {"cluster_name": "ocp4-prod-a", "site": "site1", "vendor": "PowerFlex", "owner": "OCP"}
+                {"cluster_name": "ocp4-prod-a", "site": "site1", "vendor": "PowerFlex",
+                 "storage_name": "pflex-s1-01", "owner": "OCP"}
             ]
         },
     }
@@ -301,11 +310,12 @@ class Layer2AllocationResponse(BaseModel):
 
 
 class Layer2Release(BaseModel):
-    """Request for POST /api/layer2-segments/release, keyed by storage_name
-    (globally unique), so no site, vendor or cluster is needed or accepted."""
-    storage_name: str = Field(..., description="Storage system name", examples=["pflex-s1-01"])
+    """Request for POST /api/layer2-segments/release, keyed by any one of the
+    entry's subnets (each is unique across layer 2), so no site, vendor,
+    storage or cluster is needed or accepted."""
+    segment: str = Field(..., description="Any subnet of the entry, in CIDR notation", examples=["192.10.200.0/24"])
 
     model_config = {
         "extra": "forbid",
-        "json_schema_extra": {"examples": [{"storage_name": "pflex-s1-01"}]},
+        "json_schema_extra": {"examples": [{"segment": "192.10.200.0/24"}]},
     }

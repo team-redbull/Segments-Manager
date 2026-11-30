@@ -18,7 +18,7 @@ from .mongo_segments import (
 )
 from .mongo_layer2 import (
     get_layer2_entries,
-    get_layer2_entry,
+    get_layer2_entry_by_segment,
     create_layer2_entry,
     delete_available_layer2_entry,
     find_layer2_allocation,
@@ -41,7 +41,7 @@ __all__ = [
     "allocate_segment",
     "release_cluster",
     "get_layer2_entries",
-    "get_layer2_entry",
+    "get_layer2_entry_by_segment",
     "create_layer2_entry",
     "delete_available_layer2_entry",
     "find_layer2_allocation",

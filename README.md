@@ -135,12 +135,12 @@ API_TOKEN=change-me-to-a-long-random-secret   # REQUIRED — the only credential
 | GET  | `/api/stats` | Per-site `total_segments` and `allocated` count |
 | GET  | `/api/health` | Health check (MongoDB connectivity) |
 | GET  | `/api/export/segments/{csv,excel}` | Export segments |
-| GET  | `/api/layer2-segments` | List layer 2 entries (filter by `site`, `status`, `vendor`, `owner`) |
-| GET  | `/api/layer2-segments/by-storage-name?storage_name=` | Get one layer 2 entry |
+| GET  | `/api/layer2-segments` | List layer 2 entries (filter by `site`, `status`, `vendor`, `owner`, `storage_name`) |
+| GET  | `/api/layer2-segments/by-segment?segment=` | Get the layer 2 entry holding a subnet (any of its subnets) |
 | POST | `/api/layer2-segments` | Create a layer 2 entry `{vendor, site, storage_name, segments: [{vlan_id, segment}]}` — the vendor fixes the segment count (PowerFlex: 4) *(auth)* |
-| DELETE | `/api/layer2-segments?storage_name=` | Delete an Available layer 2 entry *(auth)* |
-| POST | `/api/layer2-segments/allocate` | Allocate any Available entry `{cluster_name, site, vendor, owner}`; idempotent per (cluster, site, vendor), 409 on a different owner *(auth)* |
-| POST | `/api/layer2-segments/release` | Release by `storage_name` (clears cluster and owner; idempotent) *(auth)* |
+| DELETE | `/api/layer2-segments?segment=` | Delete the Available layer 2 entry holding a subnet *(auth)* |
+| POST | `/api/layer2-segments/allocate` | Allocate a free entry on a storage system `{cluster_name, site, vendor, storage_name, owner}`; idempotent per (cluster, site, storage), 409 on a different owner *(auth)* |
+| POST | `/api/layer2-segments/release` | Release by any of the entry's subnets `{segment}` (clears cluster and owner; idempotent) *(auth)* |
 | GET  | `/api/export/layer2-segments/csv` | Export layer 2 entries, one row per VLAN/subnet pair |
 
 Single-segment operations are keyed by the segment **CIDR** (the natural key — unique and immutable), never by a database id: reads and deletes take it as a `?segment=` query parameter, writes carry it in the request body.
@@ -210,7 +210,9 @@ e.g. `["ocp4-upi-a", "ocp4-upi-b"]`; every other type's is a single string.
 
 Indexes: unique `{site, vlan_id}`, unique `{segment}`, `{cluster_name}`, `{site}`.
 
-Collection `layer2_segments` — one document per storage system, keyed by `storage_name`:
+Collection `layer2_segments` — one document per set of VLAN/subnet pairs on a storage system. A storage
+system serves many clusters, so `storage_name` repeats across documents; every subnet is unique, and
+any of a document's subnets identifies it:
 
 ```json
 {

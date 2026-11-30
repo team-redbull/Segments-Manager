@@ -20,10 +20,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 > **Both are POST, and that is deliberate.** `allocate` and `release` are RPC-style actions whose body only *names the target* (`{segment}`) — the change itself is encoded in the URL verb, not the payload. PUT/PATCH would claim the body is (or patches) a representation of a resource at that URL, but `/api/segments/release` serves no representation and cannot be GET. Contrast `PATCH /api/segments` `{segment, dhcp}`, which is correctly PATCH because its body carries the new field value. Do not "fix" these to PUT/PATCH.
 
-> **Layer 2 entries are a separate resource under `/api/layer2-segments`, in their own collection.** A layer 2 entry is ONE storage system and the VLAN/subnet pairs it uses — `{vendor, site, storage_name, segments: [{vlan_id, segment}], status, cluster_name, owner, allocated_at}` — stored in `MONGODB_LAYER2_COLLECTION` (default `layer2_segments`), never in `segments`. Its natural key is `storage_name` (unique), so it is not nested under `/api/segments` (whose single-item key is the CIDR). Routes: `GET /api/layer2-segments`, `GET …/by-storage-name?storage_name=`, `POST` create, `DELETE ?storage_name=` (Available only), `POST …/allocate {cluster_name, site, vendor, owner}`, `POST …/release {storage_name}`, and `GET /api/export/layer2-segments/csv` (one row per pair). Rules:
+> **Layer 2 entries are a separate resource under `/api/layer2-segments`, in their own collection.** A layer 2 entry is ONE SET of VLAN/subnet pairs connecting a cluster to a storage system — `{vendor, site, storage_name, segments: [{vlan_id, segment}], status, cluster_name, owner, allocated_at}` — stored in `MONGODB_LAYER2_COLLECTION` (default `layer2_segments`), never in `segments`. Routes: `GET /api/layer2-segments` (filters `site`, `status`, `vendor`, `owner`, `storage_name`), `GET …/by-segment?segment=`, `POST` create, `DELETE ?segment=` (Available only), `POST …/allocate {cluster_name, site, vendor, storage_name, owner}`, `POST …/release {segment}`, and `GET /api/export/layer2-segments/csv` (one row per pair). Rules:
+> - **`storage_name` is NOT a key.** A storage system (e.g. one PowerFlex cluster) serves many OpenShift clusters, so it appears on many entries; and one OpenShift cluster may connect to many storage systems, even of one vendor. (It was briefly a unique key — one entry per storage system — which made a PowerFlex cluster usable by only one OpenShift cluster; `ensure_layer2_indexes()` drops that index.)
+> - **Every subnet is unique across layer 2, and ANY of an entry's subnets identifies it** (`?segment=` / `{segment}`), the same way the CIDR is the key for layer 3 segments.
 > - **The segment count is the vendor's rule, not layer 2's.** `LAYER2_VENDOR_PROFILES` in `config/constants.py` is the only place it lives (PowerFlex: exactly 4); the `Layer2Vendor` Literal is derived from it. A new vendor is a new profile — nothing else (UI included) may assume 4. VLANs and subnets are stored as PAIRS so a VLAN can never drift from its subnet.
 > - **Independent of layer 3.** Layer 2 VLANs/subnets are checked only against other layer 2 entries: VLAN unique per site (unique multikey index `{site, segments.vlan_id}` + an in-entry duplicate check the index cannot do), subnets non-overlapping globally. A layer 2 subnet may equal or overlap a layer 3 segment. **No site-pool containment** — only format (`validate_network_address`), mask, reserved-range and size checks.
-> - **`cluster_name` and `owner` (`OCP` | `Redbull`) are allocation state**, like a segment's `type`: rejected on create, set by allocate, cleared by release. Allocate is atomic (`find_one_and_update` on `{site, vendor, status: Available}`) and idempotent per `(cluster_name, site, vendor)` — backed by a partial unique index on Allocated entries, so concurrent duplicates also converge; the same cluster with a different owner is a 409, never an overwrite.
+> - **`cluster_name` and `owner` (`OCP` | `Redbull`) are allocation state**, like a segment's `type`: rejected on create, set by allocate, cleared by release. Allocate names the storage system and is atomic (`find_one_and_update` on `{site, vendor, storage_name, status: Available}`). It is idempotent per `(cluster_name, site, storage_name)` — one entry per cluster per storage system, backed by a partial unique index on Allocated entries, so concurrent duplicates also converge; the same cluster and storage with a different owner (or vendor) is a 409, never an overwrite.
 
 ---
 
@@ -216,11 +218,11 @@ Collection: **`segments`**
 - `{site: 1, status: 1}` — the atomic allocator's selector (Available segments have no type to filter on; supersedes the per-type `{site, type, status}` index, which `init_storage()` drops)
 
 Collection **`layer2_segments`** (see the layer 2 callout at the top) — indexes created by `ensure_layer2_indexes()`, called from `init_storage()`:
-- `unique({storage_name: 1})`
 - `unique({site: 1, "segments.vlan_id": 1})` — multikey; one VLAN per site across layer 2 entries
-- `unique({"segments.segment": 1})` — exact-duplicate backstop (overlaps are checked in the service)
-- `{site: 1, vendor: 1, status: 1}` — the allocator's selector
-- `unique({cluster_name: 1, site: 1, vendor: 1})`, partial on `status: "Allocated"` — allocation idempotency under concurrency
+- `unique({"segments.segment": 1})` — every subnet belongs to one entry, which is what lets any subnet identify its entry (overlaps are checked in the service)
+- `{site: 1, vendor: 1, storage_name: 1, status: 1}` — the allocator's selector
+- `unique({cluster_name: 1, site: 1, storage_name: 1})`, partial on `status: "Allocated"` — allocation idempotency under concurrency
+- Superseded, dropped on startup if present: `storage_name_unique`, `site_vendor_status_idx`, `cluster_site_vendor_allocated_unique`
 
 **ObjectId rule**: `_id` is internal. Outbound segment dicts convert it via `str(...)` (`_doc_to_segment`), but the API never accepts an id — services resolve segments by their CIDR (`get_segment_by_segment`, 404 if unknown) and only then use the resolved `_id` for the Mongo write.
 

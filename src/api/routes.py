@@ -148,12 +148,13 @@ async def release_segment(
 
 # Layer 2 Routes
 #
-# A layer 2 entry is one storage system and its VLAN/subnet pairs, stored in
-# its own collection. It is a different resource from a segment, with a
-# different natural key (storage_name, not a CIDR), so it gets its own
-# collection prefix instead of nesting under /segments. storage_name has no
-# "/" but is still passed as a query parameter / body field, matching how
-# single segments are addressed.
+# A layer 2 entry is one set of VLAN/subnet pairs on a storage system, stored
+# in its own collection. A storage system serves many clusters, so
+# storage_name is NOT a key: an entry is identified by any one of its subnets
+# (each unique across layer 2) — a query parameter for GET/DELETE, a body
+# field for writes, exactly like single layer 3 segments. It is a different
+# resource from a segment, so it gets its own collection prefix instead of
+# nesting under /segments.
 
 @router.get("/layer2-segments")
 async def get_layer2_segments(
@@ -161,14 +162,15 @@ async def get_layer2_segments(
     status: Optional[str] = None,
     vendor: Optional[str] = None,
     owner: Optional[str] = None,
+    storage_name: Optional[str] = None,
 ):
     """List layer 2 entries (status: Available | Allocated; owner only matches Allocated entries)."""
-    return await Layer2Service.get_entries(site, status, vendor, owner)
+    return await Layer2Service.get_entries(site, status, vendor, owner, storage_name)
 
-@router.get("/layer2-segments/by-storage-name")
-async def get_layer2_segment(storage_name: str):
-    """Get one layer 2 entry by its storage name."""
-    return await Layer2Service.get_entry(storage_name)
+@router.get("/layer2-segments/by-segment")
+async def get_layer2_segment(segment: str):
+    """Get the layer 2 entry holding a subnet (any one of its subnets, e.g. ?segment=192.10.200.0/24)."""
+    return await Layer2Service.get_entry(segment)
 
 @router.post("/layer2-segments")
 async def create_layer2_segment(entry: Layer2Entry):
@@ -176,23 +178,24 @@ async def create_layer2_segment(entry: Layer2Entry):
     return await Layer2Service.create_entry(entry)
 
 @router.delete("/layer2-segments")
-async def delete_layer2_segment(storage_name: str):
-    """Delete an Available layer 2 entry (an Allocated one must be released first)."""
-    return await Layer2Service.delete_entry(storage_name)
+async def delete_layer2_segment(segment: str):
+    """Delete the Available layer 2 entry holding this subnet (an Allocated one must be released first)."""
+    return await Layer2Service.delete_entry(segment)
 
 @router.post("/layer2-segments/allocate", response_model=Layer2AllocationResponse)
 async def allocate_layer2_segment(request: Layer2AllocationRequest):
-    """Allocate any Available entry of `vendor` at `site` to a cluster, for an owner.
+    """Allocate any Available entry on `storage_name` (of `vendor`, at `site`) to a cluster, for an owner.
 
-    Idempotent per (cluster_name, site, vendor); 409 if that cluster already
-    holds one for a different owner.
+    Idempotent per (cluster_name, site, storage_name): a cluster may connect to
+    many storage systems, through one entry each. 409 if it already holds one
+    on that storage for a different owner.
     """
     return await Layer2Service.allocate(request)
 
 @router.post("/layer2-segments/release")
 async def release_layer2_segment(request: Layer2Release):
-    """Release a layer 2 entry by storage name (Allocated -> Available; clears cluster and owner). Idempotent."""
-    return await Layer2Service.release(request.storage_name)
+    """Release a layer 2 entry by any one of its subnets (Allocated -> Available; clears cluster and owner). Idempotent."""
+    return await Layer2Service.release(request.segment)
 
 # Statistics and Configuration Routes
 @router.get("/sites")

@@ -86,7 +86,7 @@ class Layer2Validators:
                     raise HTTPException(
                         status_code=400,
                         detail=f"VLAN {existing['vlan_id']} is already used at site '{site}' "
-                               f"by layer 2 entry '{entry.get('storage_name')}'",
+                               f"by a layer 2 entry on '{entry.get('storage_name')}'",
                     )
                 try:
                     existing_network = ipaddress.ip_network(existing.get("segment", ""), strict=False)
@@ -97,6 +97,6 @@ class Layer2Validators:
                     if network.overlaps(existing_network):
                         raise HTTPException(
                             status_code=400,
-                            detail=f"Subnet {pair['segment']} overlaps {existing['segment']} of layer 2 entry "
-                                   f"'{entry.get('storage_name')}' (site {entry.get('site')}, VLAN {existing.get('vlan_id')})",
+                            detail=f"Subnet {pair['segment']} overlaps {existing['segment']} of a layer 2 entry "
+                                   f"on '{entry.get('storage_name')}' (site {entry.get('site')}, VLAN {existing.get('vlan_id')})",
                         )
