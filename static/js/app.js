@@ -823,10 +823,11 @@ async function loadSegments(showSkeleton = false, fresh = false) {
 // ---- Layer 2 view ------------------------------------------------------------
 // The API serves one entry per STORAGE ARRAY, with its networks (VLAN -> /16)
 // and the clusters attached to it (each with its own VLAN -> /24 pairs). The
-// table shows one row per (array, cluster) — an array with no clusters is one
-// Available row — and the Vendor, Site and Storage Name cells span all of an
-// array's rows. Pair lists render as one aligned VLAN -> subnet grid, sized for
-// the widest case so every grid in the table lines up. Nothing here assumes 4.
+// table shows one standalone row per (array, cluster) — an array with no
+// clusters is one Available row — and nothing is merged across rows. The
+// array's own networks are not shown. Pair lists render as one aligned
+// VLAN -> subnet grid, sized for the widest case so every grid in the table
+// lines up. Nothing here assumes 4.
 const L2_COLSPAN = 7;
 let l2Status = "";
 let l2Owner = "";
@@ -910,15 +911,13 @@ function l2RowSkeleton() {
     );
 }
 
-function updateLayer2Count(arrays, clusters) {
+function updateLayer2Count(n) {
     const el = document.getElementById("l2Count");
-    if (!el) return;
-    const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-    el.textContent = `${plural(arrays, "array")} · ${plural(clusters, "cluster")}`;
+    if (el) el.textContent = `${n} ${n === 1 ? "entry" : "entries"}`;
 }
 
 // A VLAN -> subnet grid. Each half is its own copy target.
-function renderLayer2Pairs(pairs, { subnetLabel = "Segment", extraClass = "" } = {}) {
+function renderLayer2Pairs(pairs, { subnetLabel = "Segment" } = {}) {
     if (!pairs || pairs.length === 0) return '<span class="cell-muted">—</span>';
     const rows = pairs
         .map(
@@ -927,20 +926,7 @@ function renderLayer2Pairs(pairs, { subnetLabel = "Segment", extraClass = "" } =
             </div>`
         )
         .join("");
-    return `<div class="l2-pairs ${extraClass}">${rows}</div>`;
-}
-
-function renderStorageCell(array) {
-    const attached = (array.clusters || []).length;
-    const capacity =
-        array.capacity !== undefined
-            ? `<span class="l2-capacity">${attached} attached · ${escapeHTML(array.free)} free</span>`
-            : "";
-    return `<div class="l2-storage">
-            <span class="storage-name">${escapeHTML(array.storage_name)}</span>
-            ${capacity}
-            ${renderLayer2Pairs(array.networks, { subnetLabel: "Network", extraClass: "l2-pairs--networks" })}
-        </div>`;
+    return `<div class="l2-pairs">${rows}</div>`;
 }
 
 function ownerClass(owner) {
@@ -973,8 +959,7 @@ async function loadLayer2(showSkeleton = false) {
         const columnFiltered = hasColumnFilters(LAYER2_TABLE);
         if (columnFiltered) rows = rows.filter((r) => rowPassesColumnFilters(LAYER2_TABLE, r));
 
-        const shownArrays = new Set(rows.map((r) => r.array.storage_name)).size;
-        updateLayer2Count(shownArrays, rows.filter((r) => r.cluster).length);
+        updateLayer2Count(rows.length);
 
         if (rows.length === 0) {
             const filtering = needle || l2Status || l2Owner || l2Site || columnFiltered;
@@ -989,33 +974,20 @@ async function loadLayer2(showSkeleton = false) {
             return true;
         }
 
-        // Group consecutive rows of the same array, so its shared cells can span them.
-        const groups = [];
-        rows.forEach((r) => {
-            const last = groups[groups.length - 1];
-            if (last && last.array === r.array) last.rows.push(r);
-            else groups.push({ array: r.array, rows: [r] });
-        });
-
-        container.innerHTML = groups
-            .map(({ array, rows: groupRows }) => {
-                const span = groupRows.length;
-                return groupRows
-                    .map((r, i) => {
-                        const status = l2RowStatus(r);
-                        const shared = (col, html, cls = "") =>
-                            i === 0
-                                ? `<td data-col="${col}" rowspan="${span}" class="l2-span ${cls}">${html}</td>`
-                                : "";
-                        return `
-                <tr class="${i === 0 ? "l2-group-start" : ""}">
-                    ${shared("vendor", `<span class="badge-soft">${escapeHTML(array.vendor)}</span>`)}
-                    ${shared("site", `<span class="site-chip">${escapeHTML(array.site)}</span>`)}
+        // One standalone row per (array, cluster): every row repeats its own
+        // vendor, site and storage name — no grouping across rows.
+        container.innerHTML = rows
+            .map((r) => {
+                const status = l2RowStatus(r);
+                return `
+                <tr>
+                    <td data-col="vendor"><span class="badge-soft">${escapeHTML(r.array.vendor)}</span></td>
+                    <td data-col="site"><span class="site-chip">${escapeHTML(r.array.site)}</span></td>
                     <td data-col="cluster">${
                         r.cluster ? escapeHTML(r.cluster.cluster_name) : '<span class="cell-muted">—</span>'
                     }</td>
                     <td data-col="segments" class="col-l2">${renderLayer2Pairs(r.cluster ? r.cluster.segments : [])}</td>
-                    ${shared("storage", renderStorageCell(array), "col-l2")}
+                    <td data-col="storage" class="storage-name">${escapeHTML(r.array.storage_name)}</td>
                     <td data-col="owner">${
                         r.cluster && r.cluster.owner
                             ? `<span class="badge-type ${ownerClass(r.cluster.owner)}">${escapeHTML(r.cluster.owner)}</span>`
@@ -1023,14 +995,12 @@ async function loadLayer2(showSkeleton = false) {
                     }</td>
                     <td data-col="status"><span class="badge ${status.toLowerCase()}">${escapeHTML(status)}</span></td>
                 </tr>`;
-                    })
-                    .join("");
             })
             .join("");
         applyColumnVisibility(LAYER2_TABLE);
         return true;
     } catch (error) {
-        updateLayer2Count(0, 0);
+        updateLayer2Count(0);
         container.innerHTML = emptyState(
             ICONS.alert,
             "Failed to load layer 2 segments",

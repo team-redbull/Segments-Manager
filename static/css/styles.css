@@ -1064,7 +1064,8 @@ td.col-l2 {
     font-family: var(--font-mono);
     font-weight: 600;
 }
-/* VLAN | subnet pairs: one aligned row per pair; each half copies on its own.
+/* VLAN | subnet pairs: one aligned row per pair; each half copies on its own,
+   and each is centered in its column.
    Both columns are sized for the WORST CASE — a 3-digit VLAN and a subnet with
    3 digits in every octet ("255.255.255.255/24" = 18 characters) — so every
    grid in the table has the same width whatever its values. `ch` resolves in
@@ -1103,39 +1104,13 @@ td.col-l2 {
 }
 .l2-cidr {
     color: var(--text-muted);
+    text-align: center;
 }
 .l2-pair > span:hover,
 .l2-pair > span:focus-visible {
     background: var(--accent-soft);
     color: var(--primary-hover);
     outline: none;
-}
-
-/* Array-level cells (vendor, site, storage) span all of an array's cluster
-   rows; a stronger rule separates one array from the next. */
-td.l2-span {
-    vertical-align: top;
-}
-tbody tr.l2-group-start:not(:first-child) td {
-    border-top: 1px solid var(--border-strong);
-}
-.l2-storage {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 6px;
-}
-.l2-capacity {
-    font-size: 0.75rem;
-    color: var(--text-faint);
-}
-/* The array's own networks — reference data, quieter than cluster segments. */
-.l2-pairs--networks .l2-vlan {
-    font-weight: 600;
-    color: var(--text-muted);
-}
-.l2-pairs--networks .l2-cidr {
-    color: var(--text-faint);
 }
 
 .owner-ocp { --type-c: var(--owner-ocp); }
