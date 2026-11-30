@@ -9,6 +9,7 @@ attached to it:
         "vendor":       str,           # e.g. "PowerFlex"
         "site":         str,           # canonical configured site name
         "storage_name": str,           # natural key (unique)
+                                       # a cluster is on at most ONE array per vendor
         "networks":     [{"vlan_id": int, "segment": str}, ...],   # the array's
                                        # own networks — PowerFlex: four /16s
         "clusters": [                  # attached clusters (allocation state)
@@ -87,7 +88,10 @@ async def delete_empty_layer2_array(storage_name: str) -> bool:
 async def attach_layer2_cluster(array_id: str, cluster: Dict[str, Any]) -> bool:
     """Push a cluster onto an array, ATOMICALLY conditioned on the cluster not
     being attached yet and none of its subnets being taken. Returns False when
-    a concurrent attach got there first (the caller re-reads and retries)."""
+    a concurrent attach got there first (the caller re-reads and retries).
+
+    Raises pymongo DuplicateKeyError if the cluster is attached to another
+    array of the same vendor (array_vendor_cluster_unique)."""
     subnets = [s["segment"] for s in cluster["segments"]]
     result = await get_layer2_collection().update_one(
         {
@@ -155,4 +159,13 @@ async def ensure_layer2_indexes() -> None:
         "networks.segment", unique=True, name="array_network_unique"
     )
     await col.create_index("clusters.cluster_name", name="array_cluster_idx")
+    # A cluster attaches to at most ONE array per vendor. Multikey unique
+    # indexes compare across documents (exactly this rule) but not within one
+    # (the attach condition covers that). Partial: an array with no clusters
+    # would index as (vendor, null), so two empty arrays would collide.
+    await col.create_index(
+        [("vendor", 1), ("clusters.cluster_name", 1)], unique=True,
+        partialFilterExpression={"clusters.cluster_name": {"$exists": True}},
+        name="array_vendor_cluster_unique",
+    )
     logger.info("Indexes ensured on '%s' collection", col.name)

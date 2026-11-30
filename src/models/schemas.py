@@ -276,7 +276,9 @@ class Layer2AllocationRequest(BaseModel):
     lowest free one, at the same offset in every network), on the array's
     VLANs. Idempotent per (storage_name, cluster_name): attaching an attached
     cluster returns its existing segments — or 409 if it was attached for a
-    different owner. `site` and `vendor` must match the array's.
+    different owner. A cluster can be on only ONE array per vendor: 409 if it
+    is attached to another array of this vendor. `site` and `vendor` must match
+    the array's.
     """
     cluster_name: str = Field(..., description="Cluster to attach", examples=["ocp4-prod-a"])
     site: str = Field(..., description="The array's site", examples=["site1"])

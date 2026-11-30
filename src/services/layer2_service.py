@@ -9,7 +9,9 @@ layer 3 segments, and validated only against each other.
   the array's networks, on the same VLANs. The allocator picks the lowest
   offset free in every network, so a cluster's four subnets line up
   (10.1.N.0/24, 10.2.N.0/24, ...).
-- A cluster may attach to many arrays, even of one vendor.
+- A cluster attaches to at most ONE array per vendor (it may have arrays of
+  other vendors). Enforced by a unique index, so concurrent attaches of one
+  cluster to two arrays of a vendor can't both succeed.
 """
 
 import asyncio
@@ -122,6 +124,22 @@ class Layer2Service:
             allocated_at=cluster["allocated_at"],
             segments=cluster["segments"],
         )
+
+    @staticmethod
+    async def _refuse_if_on_another_array(array: Dict[str, Any], cluster_name: str) -> None:
+        """One array per vendor per cluster: 409 naming the array it's on."""
+        others = await DatabaseUtils.get_layer2_arrays({
+            "vendor": array["vendor"],
+            "clusters.cluster_name": cluster_name,
+            "storage_name": {"$ne": array["storage_name"]},
+        })
+        if others:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cluster {cluster_name} is already attached to {array['vendor']} array "
+                       f"'{others[0]['storage_name']}' — a cluster can be on one {array['vendor']} "
+                       f"array only; release it there first",
+            )
 
     @staticmethod
     def _attached(array: Dict[str, Any], cluster_name: str) -> Optional[Dict[str, Any]]:
@@ -259,6 +277,8 @@ class Layer2Service:
                     )
                 return Layer2Service._response(array, attached)
 
+            await Layer2Service._refuse_if_on_another_array(array, cluster_name)
+
             segments = _carve(array)
             if segments is None:
                 raise HTTPException(
@@ -272,7 +292,14 @@ class Layer2Service:
                 "allocated_at": get_current_utc(),
                 "segments": segments,
             }
-            if await DatabaseUtils.attach_layer2_cluster(array["_id"], cluster):
+            try:
+                attached_now = await DatabaseUtils.attach_layer2_cluster(array["_id"], cluster)
+            except DuplicateKeyError:
+                # A concurrent attach put this cluster on another array of the
+                # vendor between the check above and this write.
+                await Layer2Service._refuse_if_on_another_array(array, cluster_name)
+                raise HTTPException(status_code=409, detail="Concurrent allocation conflict; retry")
+            if attached_now:
                 logger.info(
                     f"Attached {cluster_name} ({request.owner}) to {array['storage_name']}: "
                     f"{[s['segment'] for s in segments]}"

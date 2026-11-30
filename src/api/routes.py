@@ -192,7 +192,8 @@ async def allocate_layer2(request: Layer2AllocationRequest):
     Carves one subnet out of each of the array's networks (PowerFlex: a /24 out
     of each /16, at the same offset in all four), on the array's VLANs.
     Idempotent per (storage_name, cluster_name); 409 if the cluster is already
-    attached for a different owner, 503 if the array is full.
+    attached for a different owner, or attached to another array of the same
+    vendor (one array per vendor per cluster); 503 if the array is full.
     """
     return await Layer2Service.allocate(request)
 

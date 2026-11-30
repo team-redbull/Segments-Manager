@@ -7,7 +7,8 @@ each holding one /24 carved out of every network, on the same VLANs. Covers:
   * network validation, against the array itself and other arrays
   * independence from the layer 3 segments, and no site-pool containment
   * attach (allocate): carving, idempotency, many clusters per array, one
-    cluster on many arrays of one vendor, owner conflict, a full array
+    array per vendor per cluster (also under concurrency), owner conflict,
+    a full array
   * release, delete, list filters, CSV export, auth
   * the served OpenAPI schema matches the API
 """
@@ -268,15 +269,31 @@ class TestAttach:
         assert _allocate(cluster, storage, owner="Redbull").status_code == 409
         assert len(_get(storage).json()["clusters"]) == 1
 
-    def test_one_cluster_on_many_arrays_of_one_vendor(self, array_factory):
+    def test_one_array_per_vendor_per_cluster(self, array_factory):
         s1, s2 = _storage(), _storage()
         assert array_factory(storage_name=s1).status_code == 200
         assert array_factory(storage_name=s2).status_code == 200
         cluster = _cluster()
         assert _allocate(cluster, s1).status_code == 200
+        r = _allocate(cluster, s2)
+        assert r.status_code == 409 and s1 in r.json()["detail"]
+        assert {a["storage_name"] for a in requests.get(L2, params={"cluster_name": cluster}, timeout=TIMEOUT).json()} == {s1}
+        # once released from s1, it may move to s2
+        assert _release(s1, cluster).status_code == 200
         assert _allocate(cluster, s2).status_code == 200
+
+    def test_concurrent_attach_to_two_arrays_of_one_vendor(self, array_factory):
+        """The unique index, not just the service check, holds the rule."""
+        from concurrent.futures import ThreadPoolExecutor
+        storages = [_storage() for _ in range(4)]
+        for s in storages:
+            assert array_factory(storage_name=s).status_code == 200
+        cluster = _cluster()
+        with ThreadPoolExecutor(8) as ex:
+            codes = list(ex.map(lambda s: _allocate(cluster, s).status_code, storages * 2))
         listed = requests.get(L2, params={"cluster_name": cluster}, timeout=TIMEOUT).json()
-        assert sorted(a["storage_name"] for a in listed) == sorted([s1, s2])
+        assert len(listed) == 1, codes
+        assert set(codes) <= {200, 409}
 
     def test_release_frees_the_subnets_for_the_next_cluster(self, array_factory):
         storage = _storage()
