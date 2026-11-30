@@ -1128,15 +1128,19 @@ function initLayer2View() {
 }
 
 // ---- Views (header tabs) ------------------------------------------------------
+// Each view has its own URL path; the server returns this same page for each.
 const VIEWS = { segments: "viewSegments", layer2: "viewLayer2" };
+const VIEW_PATHS = { segments: "/", layer2: "/layer2" };
 let currentView = "segments";
 
-function viewFromHash() {
-    const v = (location.hash || "").replace("#", "");
-    return VIEWS[v] ? v : "segments";
+function viewFromPath() {
+    const path = location.pathname.replace(/\/+$/, "") || "/";
+    return Object.keys(VIEW_PATHS).find((v) => VIEW_PATHS[v] === path) || "segments";
 }
 
-function setView(view, { load = true } = {}) {
+// push=true records a history entry (a tab click), so Back returns to the
+// previous view; false only aligns the URL (first load, Back/Forward).
+function setView(view, { load = true, push = false } = {}) {
     if (!VIEWS[view]) view = "segments";
     currentView = view;
     Object.entries(VIEWS).forEach(([name, id]) => {
@@ -1147,9 +1151,9 @@ function setView(view, { load = true } = {}) {
         tab.classList.toggle("active", active);
         tab.setAttribute("aria-selected", String(active));
     });
-    const hash = view === "segments" ? "" : "#" + view;
-    if ((location.hash || "") !== hash) {
-        history.replaceState(null, "", location.pathname + location.search + hash);
+    const path = VIEW_PATHS[view];
+    if (location.pathname !== path) {
+        history[push ? "pushState" : "replaceState"](null, "", path + location.search);
     }
     if (!load) return;
     if (view === "layer2") loadLayer2(true);
@@ -1162,13 +1166,13 @@ function setView(view, { load = true } = {}) {
 // ---- Init ------------------------------------------------------------------
 document.addEventListener("DOMContentLoaded", function () {
     // Views: header tabs switch between the segments and layer 2 views; the
-    // active one is kept in the URL hash (#layer2) so it survives a reload.
+    // active one is the URL path (/ or /layer2), so it survives a reload.
     initLayer2View();
     document.querySelectorAll(".view-tab").forEach((tab) => {
-        tab.addEventListener("click", () => setView(tab.getAttribute("data-view")));
+        tab.addEventListener("click", () => setView(tab.getAttribute("data-view"), { push: true }));
     });
-    window.addEventListener("hashchange", () => setView(viewFromHash()));
-    setView(viewFromHash(), { load: false });
+    window.addEventListener("popstate", () => setView(viewFromPath()));
+    setView(viewFromPath(), { load: false });
 
     // Sortable column headers
     document.querySelectorAll("th[data-sort]").forEach((th) => {

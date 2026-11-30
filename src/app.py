@@ -141,8 +141,10 @@ def custom_openapi():
 
 app.openapi = custom_openapi
 
-# HTML UI - Serve static HTML file
+# HTML UI - Serve static HTML file. Every UI view has its own path and gets
+# the same page; the front end shows the view named by the path.
 @app.get("/", response_class=HTMLResponse)
+@app.get("/layer2", response_class=HTMLResponse)
 async def read_root():
     try:
         with open("static/html/index.html", "r", encoding="utf-8") as f:
