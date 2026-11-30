@@ -18,12 +18,41 @@ load_dotenv()
 # MongoDB Configuration
 MONGODB_URL = os.getenv("MONGODB_URL")
 MONGODB_DB_NAME = os.getenv("MONGODB_DB_NAME", "segments-manager")
-# Collection holding the segment documents. Configurable so one database can
-# host several independent segment sets (e.g. a scratch collection alongside
+# Collection holding the layer 3 segment documents. Configurable so one database
+# can host several independent segment sets (e.g. a scratch collection alongside
 # production); the default is what every existing deployment already uses.
-MONGODB_COLLECTION = os.getenv("MONGODB_COLLECTION", "segments")
+#
+# MONGODB_LAYER3_COLLECTION is the name. MONGODB_COLLECTION is its old name,
+# still honoured so a ConfigMap that predates the rename keeps working — the
+# expand/contract window: set both (same value) while images roll, then drop
+# the old one. Both set to DIFFERENT values refuses to start: either could be
+# the stale one, and guessing would point the app at the wrong collection.
+_LAYER3_COLLECTION_ENV = os.getenv("MONGODB_LAYER3_COLLECTION") or None
+_LEGACY_COLLECTION_ENV = os.getenv("MONGODB_COLLECTION") or None
+if _LAYER3_COLLECTION_ENV and _LEGACY_COLLECTION_ENV:
+    if _LAYER3_COLLECTION_ENV != _LEGACY_COLLECTION_ENV:
+        error_msg = (
+            "CRITICAL CONFIGURATION ERROR: MONGODB_LAYER3_COLLECTION="
+            f"'{_LAYER3_COLLECTION_ENV}' and its old name MONGODB_COLLECTION="
+            f"'{_LEGACY_COLLECTION_ENV}' are both set and disagree. "
+            "Remove MONGODB_COLLECTION."
+        )
+        print(f"ERROR: {error_msg}", file=sys.stderr)
+        raise ValueError(error_msg)
+    print(
+        "WARNING: MONGODB_COLLECTION is the old name of MONGODB_LAYER3_COLLECTION "
+        "(same value set in both). Remove MONGODB_COLLECTION.",
+        file=sys.stderr,
+    )
+elif _LEGACY_COLLECTION_ENV:
+    print(
+        "WARNING: MONGODB_COLLECTION is deprecated — rename it to "
+        "MONGODB_LAYER3_COLLECTION (the value is unchanged).",
+        file=sys.stderr,
+    )
+MONGODB_LAYER3_COLLECTION = _LAYER3_COLLECTION_ENV or _LEGACY_COLLECTION_ENV or "segments"
 # Collection holding the layer 2 entries (one document per storage system, with
-# its VLAN/subnet pairs). Deliberately separate from MONGODB_COLLECTION: layer 2
+# its VLAN/subnet pairs). Deliberately separate from MONGODB_LAYER3_COLLECTION: layer 2
 # entries have a different shape and a different natural key (storage_name),
 # and their VLANs/subnets are NOT checked against the layer 3 segments.
 MONGODB_LAYER2_COLLECTION = os.getenv("MONGODB_LAYER2_COLLECTION", "layer2_segments")

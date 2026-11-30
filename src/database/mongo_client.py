@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from ..config.settings import (
     MONGODB_URL,
     MONGODB_DB_NAME,
-    MONGODB_COLLECTION,
+    MONGODB_LAYER3_COLLECTION,
     MONGODB_LAYER2_COLLECTION,
     MONGODB_TLS_INSECURE,
 )
@@ -68,7 +68,7 @@ def get_db() -> AsyncIOMotorDatabase:
 
 def get_segments_collection() -> AsyncIOMotorCollection:
     """Return the segments collection."""
-    return get_db()[MONGODB_COLLECTION]
+    return get_db()[MONGODB_LAYER3_COLLECTION]
 
 
 def get_layer2_collection() -> AsyncIOMotorCollection:

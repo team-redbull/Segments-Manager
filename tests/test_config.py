@@ -50,7 +50,7 @@ _EXACT_MATCH_SCRIPT = (
 )
 
 
-def run_startup(site_networks=None, site_prefixes=None, script=_SCRIPT):
+def run_startup(site_networks=None, site_prefixes=None, script=_SCRIPT, extra_env=None):
     """Import settings and validate under a controlled environment.
 
     Returns the CompletedProcess; returncode 0 means the app would have started.
@@ -62,6 +62,10 @@ def run_startup(site_networks=None, site_prefixes=None, script=_SCRIPT):
         # Always set, so the repo's .env cannot supply either one.
         "SITE_NETWORKS": site_networks or "",
         "SITE_PREFIXES": site_prefixes or "",
+        # Same reason: always set (empty = unset to settings.py).
+        "MONGODB_LAYER3_COLLECTION": "",
+        "MONGODB_COLLECTION": "",
+        **(extra_env or {}),
     }
 
     return subprocess.run(
@@ -269,3 +273,41 @@ class TestInvalidConfig:
 
     def test_site_mapping_to_a_scalar_refuses(self):
         assert_refused(run_startup('{"site1": "192.10.0.0/16"}'), "expected an object")
+
+
+class TestLayer3CollectionEnv:
+    """MONGODB_LAYER3_COLLECTION, and MONGODB_COLLECTION as its deprecated old name."""
+
+    SCRIPT = "import src.config.settings as s; print('COLLECTION', s.MONGODB_LAYER3_COLLECTION)"
+
+    def _run(self, **env):
+        return run_startup(json.dumps(VALID), script=self.SCRIPT, extra_env=env)
+
+    def test_default(self):
+        r = self._run()
+        assert r.returncode == 0, r.stderr
+        assert "COLLECTION segments" in r.stdout
+
+    def test_new_name(self):
+        r = self._run(MONGODB_LAYER3_COLLECTION="l3")
+        assert r.returncode == 0, r.stderr
+        assert "COLLECTION l3" in r.stdout
+        assert "MONGODB_COLLECTION" not in r.stderr
+
+    def test_old_name_still_works_with_a_warning(self):
+        """A ConfigMap that predates the rename must keep pointing at its collection."""
+        r = self._run(MONGODB_COLLECTION="legacy")
+        assert r.returncode == 0, r.stderr
+        assert "COLLECTION legacy" in r.stdout
+        assert "MONGODB_COLLECTION is deprecated" in r.stderr
+
+    def test_both_equal_starts_with_warning(self):
+        """The rollout window: both names, same value."""
+        r = self._run(MONGODB_LAYER3_COLLECTION="segments", MONGODB_COLLECTION="segments")
+        assert r.returncode == 0, r.stderr
+        assert "COLLECTION segments" in r.stdout
+        assert "Remove MONGODB_COLLECTION" in r.stderr
+
+    def test_both_different_refuses(self):
+        r = self._run(MONGODB_LAYER3_COLLECTION="a", MONGODB_COLLECTION="b")
+        assert_refused(r, "both set and disagree")
