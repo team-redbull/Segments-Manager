@@ -18,6 +18,16 @@ class CacheTTL:
 MULTI_CLUSTER_TYPE = "UPI"
 
 
+# Layer 2 vendor profiles: the ONLY place per-vendor rules live. A layer 2
+# entry is one storage system and its list of {vlan_id, segment} pairs; how
+# many pairs it must have is a rule of its VENDOR, not of layer 2 entries in
+# general. Supporting another vendor means adding a profile here (and its name
+# to Layer2Vendor in models/schemas.py); nothing else assumes a count.
+LAYER2_VENDOR_PROFILES = {
+    "PowerFlex": {"segment_count": 4},
+}
+
+
 class VLANConstraints:
     """VLAN ID constraints"""
     MIN_ID = 1

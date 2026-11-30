@@ -2,7 +2,7 @@ from typing import List, Optional, Literal, Union
 from datetime import datetime
 from pydantic import BaseModel, Field, model_validator
 
-from ..config.constants import MULTI_CLUSTER_TYPE
+from ..config.constants import MULTI_CLUSTER_TYPE, LAYER2_VENDOR_PROFILES
 
 # ONE inventory type. An MCE's inventory network was briefly split by how a
 # server's BMC is driven — INVENTORY_REDFISH and INVENTORY_IPMI — on the
@@ -208,4 +208,104 @@ class SegmentRelease(BaseModel):
                 }
             ]
         }
+    }
+
+
+
+# ---------------------------------------------------------------------------
+# Layer 2 entries — their own collection (see src/database/mongo_layer2.py)
+# ---------------------------------------------------------------------------
+
+# Derived from the vendor profiles so a vendor can't be accepted here without a
+# profile saying how many segments it needs (and vice versa).
+Layer2Vendor = Literal[tuple(LAYER2_VENDOR_PROFILES)]  # type: ignore[valid-type]
+
+# Who the storage is allocated for. Exact casing — callers send these values.
+Layer2Owner = Literal["OCP", "Redbull"]
+
+
+class Layer2SegmentPair(BaseModel):
+    """One VLAN and the subnet carried on it. Kept as a pair so the two can
+    never drift apart (a separate list of VLANs and of subnets would be
+    matched by position)."""
+    vlan_id: int = Field(ge=1, le=4094, description="VLAN ID (1-4094)", examples=[3101])
+    segment: str = Field(..., description="Subnet in CIDR notation", examples=["192.10.200.0/24"])
+
+    model_config = {"extra": "forbid"}
+
+
+class Layer2Entry(BaseModel):
+    """A layer 2 entry as created (POST /api/layer2-segments): one storage
+    system and its VLAN/subnet pairs.
+
+    How many pairs are required is a rule of the vendor (LAYER2_VENDOR_PROFILES
+    — PowerFlex needs 4), checked by the service. There is no status, cluster
+    or owner: an entry is born Available, and cluster_name and owner are
+    allocation state set by POST /api/layer2-segments/allocate.
+    """
+    vendor: Layer2Vendor = Field(..., description="Storage vendor", examples=["PowerFlex"])
+    site: str = Field(..., description="Site name (must be one of the configured sites)", examples=["site1"])
+    storage_name: str = Field(..., description="Storage system name — unique, the entry's identifier", examples=["pflex-s1-01"])
+    segments: List[Layer2SegmentPair] = Field(..., min_length=1, description="The entry's VLAN/subnet pairs")
+
+    model_config = {
+        "extra": "forbid",
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "vendor": "PowerFlex",
+                    "site": "site1",
+                    "storage_name": "pflex-s1-01",
+                    "segments": [
+                        {"vlan_id": 3101, "segment": "192.10.200.0/24"},
+                        {"vlan_id": 3102, "segment": "192.10.201.0/24"},
+                        {"vlan_id": 3103, "segment": "192.10.202.0/24"},
+                        {"vlan_id": 3104, "segment": "192.10.203.0/24"},
+                    ],
+                }
+            ]
+        },
+    }
+
+
+class Layer2AllocationRequest(BaseModel):
+    """Request for POST /api/layer2-segments/allocate.
+
+    Takes any Available entry of `vendor` at `site`. Idempotent per
+    (cluster_name, site, vendor): a cluster that already holds one gets the
+    same entry back — or 409 if it was allocated for a different owner.
+    """
+    cluster_name: str = Field(..., description="Cluster the storage is allocated to", examples=["ocp4-prod-a"])
+    site: str = Field(..., description="Site to allocate at", examples=["site1"])
+    vendor: Layer2Vendor = Field(..., description="Storage vendor to allocate", examples=["PowerFlex"])
+    owner: Layer2Owner = Field(..., description="Who the storage is allocated for", examples=["OCP"])
+
+    model_config = {
+        "extra": "forbid",
+        "json_schema_extra": {
+            "examples": [
+                {"cluster_name": "ocp4-prod-a", "site": "site1", "vendor": "PowerFlex", "owner": "OCP"}
+            ]
+        },
+    }
+
+
+class Layer2AllocationResponse(BaseModel):
+    vendor: Layer2Vendor
+    site: str
+    storage_name: str
+    segments: List[Layer2SegmentPair]
+    cluster_name: str
+    owner: Layer2Owner
+    allocated_at: datetime
+
+
+class Layer2Release(BaseModel):
+    """Request for POST /api/layer2-segments/release, keyed by storage_name
+    (globally unique), so no site, vendor or cluster is needed or accepted."""
+    storage_name: str = Field(..., description="Storage system name", examples=["pflex-s1-01"])
+
+    model_config = {
+        "extra": "forbid",
+        "json_schema_extra": {"examples": [{"storage_name": "pflex-s1-01"}]},
     }

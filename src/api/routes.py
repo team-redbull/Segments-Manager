@@ -5,13 +5,15 @@ from fastapi import APIRouter, HTTPException
 from ..models.schemas import (
     SegmentAllocationRequest, SegmentAllocationResponse,
     SegmentRelease, Segment,
-    SegmentDhcpUpdate, SegmentClustersUpdate
+    SegmentDhcpUpdate, SegmentClustersUpdate,
+    Layer2Entry, Layer2AllocationRequest, Layer2AllocationResponse, Layer2Release,
 )
 from ..services.allocation_service import AllocationService
 from ..services.segment_service import SegmentService
 from ..services.stats_service import StatsService
 from ..services.logs_service import LogsService
 from ..services.export_service import ExportService
+from ..services.layer2_service import Layer2Service
 from ..database.cache import invalidate_cache, CACHE_KEY_SEGMENTS
 
 router = APIRouter()
@@ -144,6 +146,54 @@ async def release_segment(
     """
     return await AllocationService.release_segment(request.segment, request.cluster_name)
 
+# Layer 2 Routes
+#
+# A layer 2 entry is one storage system and its VLAN/subnet pairs, stored in
+# its own collection. It is a different resource from a segment, with a
+# different natural key (storage_name, not a CIDR), so it gets its own
+# collection prefix instead of nesting under /segments. storage_name has no
+# "/" but is still passed as a query parameter / body field, matching how
+# single segments are addressed.
+
+@router.get("/layer2-segments")
+async def get_layer2_segments(
+    site: Optional[str] = None,
+    status: Optional[str] = None,
+    vendor: Optional[str] = None,
+    owner: Optional[str] = None,
+):
+    """List layer 2 entries (status: Available | Allocated; owner only matches Allocated entries)."""
+    return await Layer2Service.get_entries(site, status, vendor, owner)
+
+@router.get("/layer2-segments/by-storage-name")
+async def get_layer2_segment(storage_name: str):
+    """Get one layer 2 entry by its storage name."""
+    return await Layer2Service.get_entry(storage_name)
+
+@router.post("/layer2-segments")
+async def create_layer2_segment(entry: Layer2Entry):
+    """Create a layer 2 entry. It starts Available; the vendor decides how many segments it needs."""
+    return await Layer2Service.create_entry(entry)
+
+@router.delete("/layer2-segments")
+async def delete_layer2_segment(storage_name: str):
+    """Delete an Available layer 2 entry (an Allocated one must be released first)."""
+    return await Layer2Service.delete_entry(storage_name)
+
+@router.post("/layer2-segments/allocate", response_model=Layer2AllocationResponse)
+async def allocate_layer2_segment(request: Layer2AllocationRequest):
+    """Allocate any Available entry of `vendor` at `site` to a cluster, for an owner.
+
+    Idempotent per (cluster_name, site, vendor); 409 if that cluster already
+    holds one for a different owner.
+    """
+    return await Layer2Service.allocate(request)
+
+@router.post("/layer2-segments/release")
+async def release_layer2_segment(request: Layer2Release):
+    """Release a layer 2 entry by storage name (Allocated -> Available; clears cluster and owner). Idempotent."""
+    return await Layer2Service.release(request.storage_name)
+
 # Statistics and Configuration Routes
 @router.get("/sites")
 async def get_sites():
@@ -176,6 +226,15 @@ async def export_segments_excel(
 ):
     """Export segments data as Excel"""
     return await ExportService.export_segments_excel(site=site, status=status)
+
+@router.get("/export/layer2-segments/csv")
+async def export_layer2_csv(
+    site: Optional[str] = None,
+    status: Optional[str] = None,
+    owner: Optional[str] = None,
+):
+    """Export layer 2 entries as CSV, one row per VLAN/subnet pair"""
+    return await ExportService.export_layer2_csv(site=site, status=status, owner=owner)
 
 @router.get("/export/stats/csv")
 async def export_stats_csv():

@@ -157,3 +157,48 @@ class ExportService:
             media_type="text/csv",
             headers={"Content-Disposition": f"attachment; filename={filename}"}
         )
+    # Layer 2 export: ONE ROW PER VLAN/SUBNET PAIR, so the file stays a flat
+    # table (a spreadsheet can't hold the nested list) while every row still
+    # carries its storage system, which keeps each VLAN next to its subnet.
+    LAYER2_COLUMNS = [
+        'Vendor', 'Site', 'Cluster Name', 'VLAN ID', 'Segment',
+        'Storage Name', 'Owner', 'Status', 'Allocated At',
+    ]
+
+    @staticmethod
+    @handle_db_errors
+    @retry_on_network_error(max_retries=3)
+    @log_operation_timing("export_layer2_csv", threshold_ms=3000)
+    async def export_layer2_csv(
+        site: Optional[str] = None,
+        status: Optional[str] = None,
+        owner: Optional[str] = None,
+    ) -> StreamingResponse:
+        """Export layer 2 entries as CSV (one row per VLAN/subnet pair)"""
+        from .layer2_service import Layer2Service
+
+        entries = await Layer2Service.get_entries(site=site, status=status, owner=owner)
+        rows = [
+            {
+                'Vendor': e.get('vendor', ''),
+                'Site': e.get('site', ''),
+                'Cluster Name': e.get('cluster_name') or '',
+                'VLAN ID': pair.get('vlan_id', ''),
+                'Segment': pair.get('segment', ''),
+                'Storage Name': e.get('storage_name', ''),
+                'Owner': e.get('owner') or '',
+                'Status': e.get('status', ''),
+                'Allocated At': e.get('allocated_at') or '',
+            }
+            for e in entries
+            for pair in e.get('segments') or []
+        ]
+        csv_content = pd.DataFrame(rows, columns=ExportService.LAYER2_COLUMNS).to_csv(index=False)
+
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        filename = f"layer2_segments_{timestamp}.csv"
+        return StreamingResponse(
+            io.BytesIO(csv_content.encode('utf-8')),
+            media_type="text/csv",
+            headers={"Content-Disposition": f"attachment; filename={filename}"}
+        )

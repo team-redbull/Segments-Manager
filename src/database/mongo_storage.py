@@ -7,6 +7,7 @@ Initialisation, index creation, migration, and shutdown.
 import logging
 from .mongo_client import init_mongo_client, close_mongo_client, get_segments_collection
 from .mongo_segments import STATUS_ALLOCATED, MULTI_CLUSTER_TYPE
+from .mongo_layer2 import ensure_layer2_indexes
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +107,8 @@ async def init_storage() -> None:
     logger.info(
         "MongoDB storage initialised — indexes ensured on '%s' collection", col.name
     )
+
+    await ensure_layer2_indexes()
 
 
 async def close_storage() -> None:

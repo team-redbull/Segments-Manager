@@ -16,9 +16,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 > **The segment CIDR is the natural key.** The `segment` field is globally unique (unique index) and immutable, and it is how the API identifies individual segments — reads/deletes take `?segment=<cidr>` as a query parameter, writes carry `segment` in the request body. The Mongo `ObjectId` is internal only; there are no `/api/segments/{id}` routes.
 
-> **Every route lives under the plural `/api/segments`.** That includes the two allocation actions, which replaced the old top-level `/api/allocate-segment` and `/api/release-segment`: `POST /api/segments/allocate` `{cluster_name, site, type}` and `POST /api/segments/release` `{segment}`. Allocate acts on the collection — it picks a member out of the available pool, so it names no CIDR. Release is keyed by the CIDR, since the CIDR is globally unique; it accepts **no** site or type (`extra="forbid"` rejects them). Its one optional field, `cluster_name`, applies to shared `UPI` segments only (400 for any other type): it removes that one cluster, and the segment goes `Allocated → Available` when its last cluster leaves. Release only ever performs `Allocated → Available`, and an already-`Available` segment is an idempotent 200 — the lifecycle has exactly two states, so release is total. Do not add a singular `/api/segment` prefix.
+> **Every segment route lives under the plural `/api/segments`** (layer 2 entries are a separate resource under `/api/layer2-segments` — see below). That includes the two allocation actions, which replaced the old top-level `/api/allocate-segment` and `/api/release-segment`: `POST /api/segments/allocate` `{cluster_name, site, type}` and `POST /api/segments/release` `{segment}`. Allocate acts on the collection — it picks a member out of the available pool, so it names no CIDR. Release is keyed by the CIDR, since the CIDR is globally unique; it accepts **no** site or type (`extra="forbid"` rejects them). Its one optional field, `cluster_name`, applies to shared `UPI` segments only (400 for any other type): it removes that one cluster, and the segment goes `Allocated → Available` when its last cluster leaves. Release only ever performs `Allocated → Available`, and an already-`Available` segment is an idempotent 200 — the lifecycle has exactly two states, so release is total. Do not add a singular `/api/segment` prefix.
 
 > **Both are POST, and that is deliberate.** `allocate` and `release` are RPC-style actions whose body only *names the target* (`{segment}`) — the change itself is encoded in the URL verb, not the payload. PUT/PATCH would claim the body is (or patches) a representation of a resource at that URL, but `/api/segments/release` serves no representation and cannot be GET. Contrast `PATCH /api/segments` `{segment, dhcp}`, which is correctly PATCH because its body carries the new field value. Do not "fix" these to PUT/PATCH.
+
+> **Layer 2 entries are a separate resource under `/api/layer2-segments`, in their own collection.** A layer 2 entry is ONE storage system and the VLAN/subnet pairs it uses — `{vendor, site, storage_name, segments: [{vlan_id, segment}], status, cluster_name, owner, allocated_at}` — stored in `MONGODB_LAYER2_COLLECTION` (default `layer2_segments`), never in `segments`. Its natural key is `storage_name` (unique), so it is not nested under `/api/segments` (whose single-item key is the CIDR). Routes: `GET /api/layer2-segments`, `GET …/by-storage-name?storage_name=`, `POST` create, `DELETE ?storage_name=` (Available only), `POST …/allocate {cluster_name, site, vendor, owner}`, `POST …/release {storage_name}`, and `GET /api/export/layer2-segments/csv` (one row per pair). Rules:
+> - **The segment count is the vendor's rule, not layer 2's.** `LAYER2_VENDOR_PROFILES` in `config/constants.py` is the only place it lives (PowerFlex: exactly 4); the `Layer2Vendor` Literal is derived from it. A new vendor is a new profile — nothing else (UI included) may assume 4. VLANs and subnets are stored as PAIRS so a VLAN can never drift from its subnet.
+> - **Independent of layer 3.** Layer 2 VLANs/subnets are checked only against other layer 2 entries: VLAN unique per site (unique multikey index `{site, segments.vlan_id}` + an in-entry duplicate check the index cannot do), subnets non-overlapping globally. A layer 2 subnet may equal or overlap a layer 3 segment. **No site-pool containment** — only format (`validate_network_address`), mask, reserved-range and size checks.
+> - **`cluster_name` and `owner` (`OCP` | `Redbull`) are allocation state**, like a segment's `type`: rejected on create, set by allocate, cleared by release. Allocate is atomic (`find_one_and_update` on `{site, vendor, status: Available}`) and idempotent per `(cluster_name, site, vendor)` — backed by a partial unique index on Allocated entries, so concurrent duplicates also converge; the same cluster with a different owner is a 409, never an overwrite.
 
 ---
 
@@ -50,6 +55,7 @@ MONGODB_DB_NAME="segments-manager"                    # optional, default: segme
 SITE_NETWORKS='{"site1": {"pool": "192.10.0.0/16", "pool-exceptions": ["172.20.4.0/22"]}, "site2": {"pool": "193.51.0.0/16"}, "site3": {"pool": "194.52.0.0/16"}}'  # REQUIRED. JSON site topology; the single source of truth for
                                                     # configured sites; SITES is derived from its keys (no separate var)
 API_TOKEN="<long-random-secret>"                   # REQUIRED (fail-fast) — Bearer token for write requests
+MONGODB_LAYER2_COLLECTION="layer2_segments"        # optional, default: layer2_segments
 ```
 
 > **This service triggers nothing.** It used to fire a best-effort `POST {WORKFLOWS_API_URL}/...` after every segment creation, which left the creation itself outside Temporal — invisible in the Temporal UI, and silently skipped whenever that call failed. **The direction is now reversed:** an operator POSTs the segment definition to the Cluster Orchestrator's workflow API, and its initialize-segment workflow calls `POST /api/segments` here as a durable, retried step. So `WORKFLOWS_API_URL` and `src/services/workflow_client.py` are gone, and this service is a plain dependency of that workflow. `POST /api/segments` and `POST /api/segments/bulk` still work exactly as before for direct use.
@@ -142,6 +148,7 @@ segments_2/
 │   │   ├── mongo_client.py     # AsyncIOMotorClient init, get_db(), get_segments_collection()
 │   │   ├── mongo_storage.py    # init_storage() (creates indexes) + close_storage()
 │   │   ├── mongo_segments.py   # get/create/update/delete/allocate segment functions
+│   │   ├── mongo_layer2.py     # layer 2 entries (own collection, own indexes, no cache)
 │   │   ├── mongo_utils.py      # _doc_to_segment (ObjectId→str), _to_object_id (str→ObjectId, HTTP 400)
 │   │   └── cache.py            # TTL cache + in-flight request coalescing
 │   │
@@ -150,12 +157,13 @@ segments_2/
 │   ├── services/           # Business logic
 │   │   ├── allocation_service.py   # allocate/release VLAN
 │   │   ├── segment_service.py      # segment CRUD + bulk import
+│   │   ├── layer2_service.py       # layer 2 entries: CRUD + allocate/release
 │   │   ├── stats_service.py        # statistics + health check (pings MongoDB)
 │   │   ├── export_service.py       # CSV/Excel export
 │   │   └── logs_service.py
 │   │
 │   └── utils/
-│       ├── validators/          # input, network, organization validators
+│       ├── validators/          # input, network, organization, layer2 validators
 │       ├── database/            # DatabaseUtils facade over the Mongo layer
 │       ├── error_handlers.py    # handle_db_errors, retry_on_network_error, db_operation
 │       └── time_utils.py
@@ -206,6 +214,13 @@ Collection: **`segments`**
 - `{cluster_name: 1}` — allocation lookups
 - `{site: 1}` — site filtering
 - `{site: 1, status: 1}` — the atomic allocator's selector (Available segments have no type to filter on; supersedes the per-type `{site, type, status}` index, which `init_storage()` drops)
+
+Collection **`layer2_segments`** (see the layer 2 callout at the top) — indexes created by `ensure_layer2_indexes()`, called from `init_storage()`:
+- `unique({storage_name: 1})`
+- `unique({site: 1, "segments.vlan_id": 1})` — multikey; one VLAN per site across layer 2 entries
+- `unique({"segments.segment": 1})` — exact-duplicate backstop (overlaps are checked in the service)
+- `{site: 1, vendor: 1, status: 1}` — the allocator's selector
+- `unique({cluster_name: 1, site: 1, vendor: 1})`, partial on `status: "Allocated"` — allocation idempotency under concurrency
 
 **ObjectId rule**: `_id` is internal. Outbound segment dicts convert it via `str(...)` (`_doc_to_segment`), but the API never accepts an id — services resolve segments by their CIDR (`get_segment_by_segment`, 404 if unknown) and only then use the resolved `_id` for the Mongo write.
 
@@ -261,6 +276,7 @@ VLAN uniqueness is enforced both at the app level (`check_vlan_exists(site, vlan
 7. **Wrap service methods** with `@handle_db_errors` + `@retry_on_network_error` + `@log_operation_timing` (or the combined `@db_operation`).
 8. **Site pool containment** is a core validation rule: every segment must be a subnet of its site's configured `pool` (e.g. site1 ⇒ inside `192.10.0.0/16`). A segment equal to the whole pool is permitted. The ONE documented exemption is `pool-exceptions`, an optional per-site list inside `SITE_NETWORKS` naming out-of-pool CIDRs to accept — the alternative being to widen the pool, which loosens containment for every future segment to admit one legacy network. It is **exact CIDR equality, never `subnet_of`**: listing `172.20.4.0/22` permits that `/22` and none of the `/24`s inside it. It bypasses containment ALONE — mask range, reserved ranges, broadcast, overlap and vlan/name uniqueness all still run. Because it is the only way a segment can now escape its pool, `settings._find_overlaps` rejects at startup any entry overlapping a pool or another entry; that check is what used to come free from containment.
 9. **The segment CIDR is the API identifier** — single-segment endpoints are keyed by `segment` (query param for GET/DELETE, body field for writes), never by ObjectId. `_id` stays internal (str on the way out, resolved via CIDR lookup on the way in).
+10. **Layer 2 is its own collection and resource** — never store layer 2 data in `segments` or validate it against layer 3 (see the layer 2 callout). The UI's Layer 2 view (header tab, `#layer2`) renders each entry's pairs as one VLAN→subnet list and must work for any pair count.
 
 ---
 

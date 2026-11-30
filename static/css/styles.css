@@ -97,6 +97,10 @@
     --type-upi: #e879f9;
     --type-hub: #22d3ee;
 
+    /* Layer 2 owner accents — also kept clear of the status colors. */
+    --owner-ocp: #a78bfa;
+    --owner-redbull: #22d3ee;
+
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
     --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.4);
     --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.5);
@@ -998,6 +1002,113 @@ td.copyable:focus-visible .copyable__icon {
 .type-upi { --type-c: var(--type-upi); }
 .type-hub { --type-c: var(--type-hub); }
 
+/* ---- Views (header tabs) ---------------------------------------------------- */
+.view-tabs {
+    display: flex;
+    align-self: stretch;
+    gap: var(--space-1);
+    margin-left: var(--space-5);
+}
+.view-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    /* Reach down to the header's bottom border (inner padding 12px + 1px border)
+       so the active underline sits on it. */
+    padding: 0 var(--space-3) 11px;
+    margin-bottom: -13px;
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--text-muted);
+    font-family: inherit;
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.view-tab:hover {
+    color: var(--text);
+}
+.view-tab.active {
+    color: var(--text);
+    border-bottom-color: var(--primary);
+}
+.view-tab.active .icon {
+    color: var(--primary);
+}
+
+.view {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+}
+.view[hidden] {
+    display: none;
+}
+
+/* ---- Layer 2 table ---------------------------------------------------------- */
+.th-sub {
+    margin-left: 8px;
+    font-weight: 500;
+    color: var(--text-faint);
+    text-transform: none;
+    letter-spacing: 0;
+}
+td.col-l2 {
+    padding-top: var(--space-2);
+    padding-bottom: var(--space-2);
+}
+.storage-name {
+    font-family: var(--font-mono);
+    font-weight: 600;
+}
+/* VLAN | subnet pairs: one aligned row per pair; each half copies on its own. */
+.l2-pairs {
+    display: inline-grid;
+    grid-template-columns: auto auto;
+    vertical-align: middle;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.82rem;
+}
+.l2-pair {
+    display: contents;
+}
+.l2-pair > span {
+    padding: 3px 10px;
+    border-top: 1px solid var(--border);
+    cursor: pointer;
+    transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.l2-pair:first-child > span {
+    border-top: none;
+}
+.l2-vlan {
+    font-weight: 700;
+    color: var(--text);
+    background: var(--surface-2);
+    border-right: 1px solid var(--border);
+    text-align: right;
+    min-width: 58px;
+}
+.l2-cidr {
+    color: var(--text-muted);
+}
+.l2-pair > span:hover,
+.l2-pair > span:focus-visible {
+    background: var(--accent-soft);
+    color: var(--primary-hover);
+    outline: none;
+}
+
+.owner-ocp { --type-c: var(--owner-ocp); }
+.owner-redbull { --type-c: var(--owner-redbull); }
+
 /* Empty / error states */
 .state-cell {
     padding: var(--space-7) var(--space-5) !important;
@@ -1142,6 +1253,20 @@ td.copyable:focus-visible .copyable__icon {
 @media (max-width: 620px) {
     body {
         font-size: 14px;
+    }
+    /* Brand + Refresh on the first row, the view tabs on their own row below
+       (still last, so the active underline sits on the header border). */
+    .app-header__inner {
+        flex-wrap: wrap;
+        row-gap: var(--space-2);
+    }
+    .view-tabs {
+        order: 3;
+        width: 100%;
+        margin-left: 0;
+    }
+    .view-tab {
+        padding-top: var(--space-1);
     }
     .app-header__inner {
         padding: var(--space-3) var(--space-4);

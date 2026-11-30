@@ -22,6 +22,11 @@ MONGODB_DB_NAME = os.getenv("MONGODB_DB_NAME", "segments-manager")
 # host several independent segment sets (e.g. a scratch collection alongside
 # production); the default is what every existing deployment already uses.
 MONGODB_COLLECTION = os.getenv("MONGODB_COLLECTION", "segments")
+# Collection holding the layer 2 entries (one document per storage system, with
+# its VLAN/subnet pairs). Deliberately separate from MONGODB_COLLECTION: layer 2
+# entries have a different shape and a different natural key (storage_name),
+# and their VLANs/subnets are NOT checked against the layer 3 segments.
+MONGODB_LAYER2_COLLECTION = os.getenv("MONGODB_LAYER2_COLLECTION", "layer2_segments")
 
 # When true, skip TLS certificate verification for the MongoDB connection
 # (equivalent to "verify: false"). Keeps the connection encrypted but does not

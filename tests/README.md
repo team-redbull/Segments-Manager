@@ -9,6 +9,7 @@ Integration tests for the Segments Manager MongoDB backend. They run against a
 |------|---------|
 | `conftest.py` | Fixtures: server-reachability guard, auth, per-site CIDR helpers, auto-cleanup of created segments and allocated clusters |
 | `test_api.py` | Full integration suite (health, validation, CRUD, per-site uniqueness, allocation, stats, auth) |
+| `test_layer2.py` | Layer 2 entries (`/api/layer2-segments`): vendor segment count, pair validation, independence from layer 3, allocate/release, CSV export, auth |
 
 ## Configuration
 

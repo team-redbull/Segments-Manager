@@ -1,6 +1,7 @@
 // ============================================================================
 // Segments Manager — front-end (vanilla JS, no external dependencies)
-// Read-only dashboard: view segments, per-site stats, search, filter, export.
+// Read-only dashboard: view segments, per-site stats, search, filter, export;
+// plus a Layer 2 view (storage systems and their VLAN/subnet pairs).
 // ============================================================================
 
 // ---- Global state ----------------------------------------------------------
@@ -296,7 +297,8 @@ async function handleCopyableActivate(cell) {
     const value = cell.getAttribute("data-copy");
     if (!value) return;
     const ok = await copyToClipboard(value);
-    const label = COPY_LABELS[cell.getAttribute("data-col")] || "Value";
+    const label =
+        COPY_LABELS[cell.getAttribute("data-col")] || cell.getAttribute("data-copy-label") || "Value";
     if (ok) showSuccess(`${label} copied to clipboard`);
     else showError("Copy failed. Please copy manually.");
 }
@@ -438,16 +440,19 @@ async function loadSites() {
         const data = await fetchAPI("/sites");
         allSites = data.sites || [];
 
-        const select = document.getElementById("siteFilter");
-        const current = select.value;
-        select.innerHTML = '<option value="">All sites</option>';
-        allSites.forEach((site) => {
-            const opt = document.createElement("option");
-            opt.value = site;
-            opt.textContent = site;
-            select.appendChild(opt);
+        ["siteFilter", "l2SiteFilter"].forEach((id) => {
+            const select = document.getElementById(id);
+            if (!select) return;
+            const current = select.value;
+            select.innerHTML = '<option value="">All sites</option>';
+            allSites.forEach((site) => {
+                const opt = document.createElement("option");
+                opt.value = site;
+                opt.textContent = site;
+                select.appendChild(opt);
+            });
+            select.value = current;
         });
-        select.value = current;
     } catch (error) {
         showError("Failed to load sites: " + error.message);
     }
@@ -564,10 +569,10 @@ function rowSkeleton() {
     );
 }
 
-function emptyState(icon, title, desc) {
+function emptyState(icon, title, desc, colspan = 8) {
     return `
         <tr>
-            <td colspan="8" class="state-cell">
+            <td colspan="${colspan}" class="state-cell">
                 <div class="state">
                     ${icon}
                     <span class="state__title">${escapeHTML(title)}</span>
@@ -734,8 +739,245 @@ async function loadSegments(showSkeleton = false, fresh = false) {
     }
 }
 
+// ---- Layer 2 view ------------------------------------------------------------
+// One row per storage system; its VLAN/subnet pairs render as one aligned
+// list in a single cell, so each VLAN always sits next to its own subnet. The
+// number of pairs is the vendor's rule (server-side) — nothing here assumes 4.
+const L2_COLSPAN = 7;
+let l2Status = "";
+let l2Owner = "";
+let l2Site = "";
+let l2SearchQuery = "";
+
+function l2SearchMatches(entry, needle) {
+    const hay = [
+        entry.vendor,
+        entry.site,
+        entry.storage_name,
+        entry.cluster_name,
+        entry.owner,
+        ...(entry.segments || []).flatMap((p) => [p.vlan_id, p.segment]),
+    ];
+    return hay.some((v) => String(v ?? "").toLowerCase().includes(needle));
+}
+
+function l2RowSkeleton() {
+    const cell = (w) => `<td><span class="skeleton" style="width:${w}"></span></td>`;
+    return "<tr>" + [ "70px", "60px", "90px", "170px", "110px", "60px", "80px" ].map(cell).join("") + "</tr>";
+}
+
+function updateLayer2Count(n) {
+    const el = document.getElementById("l2Count");
+    if (el) el.textContent = (Number(n) || 0) + (n === 1 ? " entry" : " entries");
+}
+
+function renderLayer2Pairs(segments) {
+    if (!segments || segments.length === 0) return '<span class="cell-muted">—</span>';
+    const rows = segments
+        .map(
+            (p) => `<div class="l2-pair">
+                <span class="l2-vlan" tabindex="0" role="button" title="Copy VLAN ID" data-copy="${escapeHTML(p.vlan_id)}" data-copy-label="VLAN ID">${escapeHTML(p.vlan_id)}</span><span class="l2-cidr" tabindex="0" role="button" title="Copy segment" data-copy="${escapeHTML(p.segment)}" data-copy-label="Segment">${escapeHTML(p.segment)}</span>
+            </div>`
+        )
+        .join("");
+    return `<div class="l2-pairs">${rows}</div>`;
+}
+
+function ownerClass(owner) {
+    return "owner-" + String(owner || "").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+}
+
+// Returns true on success, false if the load failed.
+async function loadLayer2(showSkeleton = false) {
+    const container = document.getElementById("l2List");
+    if (!container) return false;
+    if (showSkeleton) container.innerHTML = l2RowSkeleton().repeat(6);
+
+    try {
+        const params = new URLSearchParams();
+        if (l2Status) params.append("status", l2Status);
+        if (l2Owner) params.append("owner", l2Owner);
+        if (l2Site) params.append("site", l2Site);
+        const qs = params.toString();
+        let entries = await fetchAPI("/layer2-segments" + (qs ? "?" + qs : ""));
+
+        const needle = l2SearchQuery.trim().toLowerCase();
+        if (needle) entries = entries.filter((e) => l2SearchMatches(e, needle));
+
+        updateLayer2Count(entries.length);
+        if (entries.length === 0) {
+            const filtering = needle || l2Status || l2Owner || l2Site;
+            container.innerHTML = emptyState(
+                ICONS.inbox,
+                filtering ? "No matches found" : "No layer 2 segments",
+                filtering
+                    ? "Try a different search term or filter, or clear the current filters."
+                    : "Layer 2 entries created through the API appear here.",
+                L2_COLSPAN
+            );
+            return true;
+        }
+
+        container.innerHTML = entries
+            .map((e) => {
+                const status = e.status || "Available";
+                return `
+                <tr>
+                    <td><span class="badge-soft">${escapeHTML(e.vendor)}</span></td>
+                    <td><span class="site-chip">${escapeHTML(e.site)}</span></td>
+                    <td>${e.cluster_name ? escapeHTML(e.cluster_name) : '<span class="cell-muted">—</span>'}</td>
+                    <td class="col-l2">${renderLayer2Pairs(e.segments)}</td>
+                    <td class="storage-name">${escapeHTML(e.storage_name)}</td>
+                    <td>${
+                        e.owner
+                            ? `<span class="badge-type ${ownerClass(e.owner)}">${escapeHTML(e.owner)}</span>`
+                            : '<span class="cell-muted">—</span>'
+                    }</td>
+                    <td><span class="badge ${status.toLowerCase()}">${escapeHTML(status)}</span></td>
+                </tr>`;
+            })
+            .join("");
+        return true;
+    } catch (error) {
+        updateLayer2Count(0);
+        container.innerHTML = emptyState(
+            ICONS.alert,
+            "Failed to load layer 2 segments",
+            error.message || "Please refresh the page to try again.",
+            L2_COLSPAN
+        );
+        return false;
+    }
+}
+
+async function exportLayer2() {
+    try {
+        const params = new URLSearchParams();
+        if (l2Status) params.append("status", l2Status);
+        if (l2Owner) params.append("owner", l2Owner);
+        if (l2Site) params.append("site", l2Site);
+        const qs = params.toString();
+        const response = await fetch("/api/export/layer2-segments/csv" + (qs ? "?" + qs : ""));
+        if (response.ok) {
+            triggerDownload(await response.blob(), "layer2_segments.csv");
+            showSuccess("CSV export completed");
+        } else {
+            const error = await response.json().catch(() => ({}));
+            showError(error.detail || "Export failed");
+        }
+    } catch (error) {
+        showError("Export failed. Please try again.");
+    }
+}
+
+// Wire a .segmented tablist whose buttons carry data-value; onChange(value).
+function bindSegmentedFilter(id, onChange) {
+    const group = document.getElementById(id);
+    if (!group) return;
+    group.querySelectorAll(".segmented__tab").forEach((tab) => {
+        tab.addEventListener("click", () => {
+            group.querySelectorAll(".segmented__tab").forEach((t) => {
+                t.classList.toggle("active", t === tab);
+                t.setAttribute("aria-selected", String(t === tab));
+            });
+            onChange(tab.getAttribute("data-value") || "");
+        });
+    });
+}
+
+function initLayer2View() {
+    bindSegmentedFilter("l2StatusTabs", (v) => {
+        l2Status = v;
+        loadLayer2(true);
+    });
+    bindSegmentedFilter("l2OwnerTabs", (v) => {
+        l2Owner = v;
+        loadLayer2(true);
+    });
+    document.getElementById("l2SiteFilter").addEventListener("change", (e) => {
+        l2Site = e.target.value;
+        loadLayer2(true);
+    });
+
+    const input = document.getElementById("l2SearchInput");
+    const clear = document.getElementById("l2ClearSearch");
+    let timeout;
+    input.addEventListener("input", (e) => {
+        clear.classList.toggle("visible", e.target.value.trim().length > 0);
+        clearTimeout(timeout);
+        timeout = setTimeout(() => {
+            l2SearchQuery = e.target.value;
+            loadLayer2(false);
+        }, 300);
+    });
+    clear.addEventListener("click", () => {
+        input.value = "";
+        l2SearchQuery = "";
+        clear.classList.remove("visible");
+        input.focus();
+        loadLayer2(false);
+    });
+
+    document.getElementById("l2ExportBtn").addEventListener("click", exportLayer2);
+
+    // VLAN and subnet copy separately — each half is its own target.
+    const list = document.getElementById("l2List");
+    list.addEventListener("click", (e) => {
+        const target = e.target.closest("[data-copy]");
+        if (target) handleCopyableActivate(target);
+    });
+    list.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        const target = e.target.closest("[data-copy]");
+        if (!target) return;
+        e.preventDefault();
+        handleCopyableActivate(target);
+    });
+}
+
+// ---- Views (header tabs) ------------------------------------------------------
+const VIEWS = { segments: "viewSegments", layer2: "viewLayer2" };
+let currentView = "segments";
+
+function viewFromHash() {
+    const v = (location.hash || "").replace("#", "");
+    return VIEWS[v] ? v : "segments";
+}
+
+function setView(view, { load = true } = {}) {
+    if (!VIEWS[view]) view = "segments";
+    currentView = view;
+    Object.entries(VIEWS).forEach(([name, id]) => {
+        document.getElementById(id).hidden = name !== view;
+    });
+    document.querySelectorAll(".view-tab").forEach((tab) => {
+        const active = tab.getAttribute("data-view") === view;
+        tab.classList.toggle("active", active);
+        tab.setAttribute("aria-selected", String(active));
+    });
+    const hash = view === "segments" ? "" : "#" + view;
+    if ((location.hash || "") !== hash) {
+        history.replaceState(null, "", location.pathname + location.search + hash);
+    }
+    if (!load) return;
+    if (view === "layer2") loadLayer2(true);
+    else {
+        loadStats(false);
+        loadSegments(false);
+    }
+}
+
 // ---- Init ------------------------------------------------------------------
 document.addEventListener("DOMContentLoaded", function () {
+    // Views: header tabs switch between the segments and layer 2 views; the
+    // active one is kept in the URL hash (#layer2) so it survives a reload.
+    initLayer2View();
+    document.querySelectorAll(".view-tab").forEach((tab) => {
+        tab.addEventListener("click", () => setView(tab.getAttribute("data-view")));
+    });
+    window.addEventListener("hashchange", () => setView(viewFromHash()));
+    setView(viewFromHash(), { load: false });
+
     // Sortable column headers
     document.querySelectorAll("th[data-sort]").forEach((th) => {
         const activateSort = () => {
@@ -771,10 +1013,10 @@ document.addEventListener("DOMContentLoaded", function () {
     });
 
     // Status tabs
-    document.querySelectorAll(".segmented__tab").forEach((tab) => {
+    document.querySelectorAll("#statusTabs .segmented__tab").forEach((tab) => {
         tab.addEventListener("click", (e) => {
             currentFilter = e.currentTarget.getAttribute("data-filter");
-            document.querySelectorAll(".segmented__tab").forEach((t) => {
+            document.querySelectorAll("#statusTabs .segmented__tab").forEach((t) => {
                 t.classList.remove("active");
                 t.setAttribute("aria-selected", "false");
             });
@@ -886,9 +1128,15 @@ document.addEventListener("DOMContentLoaded", function () {
         refreshBtn.disabled = true;
         refreshBtn.classList.add("is-loading");
         try {
-            // Segments first: its fresh=true drops the server cache that stats reads too.
-            const ok = await loadSegments(false, true);
-            await loadStats(false);
+            let ok;
+            if (currentView === "layer2") {
+                // Layer 2 reads are never cached server-side.
+                ok = await loadLayer2(false);
+            } else {
+                // Segments first: its fresh=true drops the server cache that stats reads too.
+                ok = await loadSegments(false, true);
+                await loadStats(false);
+            }
             if (ok) showSuccess("Data refreshed from the database");
             else showError("Refresh failed");
         } finally {
@@ -900,14 +1148,21 @@ document.addEventListener("DOMContentLoaded", function () {
     // First load
     (async function init() {
         await loadSites();
-        await Promise.all([loadStats(true), loadSegments(true)]);
+        await Promise.all([
+            loadStats(true),
+            loadSegments(true),
+            currentView === "layer2" ? loadLayer2(true) : null,
+        ]);
     })().catch(() => {
         showError("Failed to load initial data. Please refresh the page.");
     });
 
     // Auto-refresh (silent, no skeleton)
     setInterval(() => {
-        if (isOnline) {
+        if (!isOnline) return;
+        if (currentView === "layer2") {
+            loadLayer2(false);
+        } else {
             loadStats(false);
             loadSegments(false);
         }

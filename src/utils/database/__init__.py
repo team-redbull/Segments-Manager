@@ -8,12 +8,14 @@ Module structure:
 - segment_crud.py: Basic CRUD operations (create, read, update, delete)
 - segment_queries.py: Search and filter operations
 - statistics_utils.py: Statistics and aggregation
+- layer2_utils.py: Layer 2 entries (their own collection)
 """
 
 from .allocation_utils import AllocationUtils
 from .segment_crud import SegmentCRUD
 from .segment_queries import SegmentQueries
 from .statistics_utils import StatisticsUtils
+from .layer2_utils import Layer2Utils
 
 
 class DatabaseUtils:
@@ -40,6 +42,15 @@ class DatabaseUtils:
     # Statistics operations
     get_site_statistics = staticmethod(StatisticsUtils.get_site_statistics)
 
+    # Layer 2 operations (separate collection)
+    get_layer2_entries = staticmethod(Layer2Utils.get_layer2_entries)
+    get_layer2_entry = staticmethod(Layer2Utils.get_layer2_entry)
+    create_layer2_entry = staticmethod(Layer2Utils.create_layer2_entry)
+    delete_available_layer2_entry = staticmethod(Layer2Utils.delete_available_layer2_entry)
+    find_layer2_allocation = staticmethod(Layer2Utils.find_layer2_allocation)
+    allocate_layer2_entry = staticmethod(Layer2Utils.allocate_layer2_entry)
+    release_layer2_entry = staticmethod(Layer2Utils.release_layer2_entry)
+
 
 # Export all classes for direct import if needed
 __all__ = [
@@ -48,4 +59,5 @@ __all__ = [
     "SegmentCRUD",
     "SegmentQueries",
     "StatisticsUtils",
+    "Layer2Utils",
 ]

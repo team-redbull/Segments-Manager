@@ -92,6 +92,7 @@ Use `--set mongodb.existingSecret=<name>` to source `MONGODB_URL` from an existi
 # MongoDB (Required)
 MONGODB_URL=mongodb://localhost:27017        # or mongodb+srv://... for Atlas
 MONGODB_DB_NAME=segments-manager                 # optional (default: segments-manager)
+MONGODB_LAYER2_COLLECTION=layer2_segments        # optional (default: layer2_segments)
 
 # Sites (Required) — the single source of truth for configured sites. JSON
 # keyed by site name; the list of sites is derived from its keys.
@@ -134,6 +135,13 @@ API_TOKEN=change-me-to-a-long-random-secret   # REQUIRED — the only credential
 | GET  | `/api/stats` | Per-site `total_segments` and `allocated` count |
 | GET  | `/api/health` | Health check (MongoDB connectivity) |
 | GET  | `/api/export/segments/{csv,excel}` | Export segments |
+| GET  | `/api/layer2-segments` | List layer 2 entries (filter by `site`, `status`, `vendor`, `owner`) |
+| GET  | `/api/layer2-segments/by-storage-name?storage_name=` | Get one layer 2 entry |
+| POST | `/api/layer2-segments` | Create a layer 2 entry `{vendor, site, storage_name, segments: [{vlan_id, segment}]}` — the vendor fixes the segment count (PowerFlex: 4) *(auth)* |
+| DELETE | `/api/layer2-segments?storage_name=` | Delete an Available layer 2 entry *(auth)* |
+| POST | `/api/layer2-segments/allocate` | Allocate any Available entry `{cluster_name, site, vendor, owner}`; idempotent per (cluster, site, vendor), 409 on a different owner *(auth)* |
+| POST | `/api/layer2-segments/release` | Release by `storage_name` (clears cluster and owner; idempotent) *(auth)* |
+| GET  | `/api/export/layer2-segments/csv` | Export layer 2 entries, one row per VLAN/subnet pair |
 
 Single-segment operations are keyed by the segment **CIDR** (the natural key — unique and immutable), never by a database id: reads and deletes take it as a `?segment=` query parameter, writes carry it in the request body.
 
@@ -201,6 +209,30 @@ A `UPI` segment may be shared by several clusters, so its `cluster_name` is a li
 e.g. `["ocp4-upi-a", "ocp4-upi-b"]`; every other type's is a single string.
 
 Indexes: unique `{site, vlan_id}`, unique `{segment}`, `{cluster_name}`, `{site}`.
+
+Collection `layer2_segments` — one document per storage system, keyed by `storage_name`:
+
+```json
+{
+  "vendor": "PowerFlex",
+  "site": "site1",
+  "storage_name": "pflex-s1-01",
+  "segments": [
+    {"vlan_id": 3101, "segment": "192.10.200.0/24"},
+    {"vlan_id": 3102, "segment": "192.10.201.0/24"},
+    {"vlan_id": 3103, "segment": "192.10.202.0/24"},
+    {"vlan_id": 3104, "segment": "192.10.203.0/24"}
+  ],
+  "status": "Available",
+  "cluster_name": null,
+  "owner": null,
+  "allocated_at": null
+}
+```
+
+Layer 2 VLANs and subnets are validated only against other layer 2 entries (not the
+`segments` collection) and have no site-pool rule. `cluster_name` and `owner`
+(`OCP` | `Redbull`) are allocation state.
 
 ---
 

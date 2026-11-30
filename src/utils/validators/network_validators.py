@@ -19,6 +19,56 @@ class NetworkValidators:
     """Validators for network and IP-related fields"""
 
     @staticmethod
+    def validate_network_address(segment: str) -> ipaddress.IPv4Network:
+        """Validate that `segment` is an IPv4 CIDR with an explicit mask, written
+        as its network address. Returns the parsed network.
+
+        Format only — no pool containment. Layer 3 segments get the pool check
+        on top of this (validate_segment_format); layer 2 subnets do not.
+        """
+        # First validate that the segment includes explicit subnet mask
+        if '/' not in segment:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid network format. Segment must include subnet mask (e.g., '{segment}/24')"
+            )
+
+        # Then validate that the segment is in proper network format.
+        # ip_network(strict=True) raises a plain ValueError when host bits
+        # are set (e.g. "192.168.1.5/24") — which is NOT an AddressValueError,
+        # so we must catch ValueError here.
+        try:
+            ipaddress.ip_network(segment, strict=True)
+        except ValueError:
+            try:
+                correct_format = str(ipaddress.ip_network(segment, strict=False))
+            except ValueError:
+                logger.warning(f"Invalid IP network format: {segment}")
+                raise HTTPException(status_code=400, detail="Invalid IP network format")
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid network format. Use network address '{correct_format}' instead of '{segment}'"
+            )
+
+        network = ipaddress.ip_network(segment, strict=False)
+
+        # This service is IPv4-only, and `segment` is an unvalidated string
+        # on the request model, so a syntactically valid IPv6 CIDR reaches
+        # here from any caller. Reject it by name rather than letting it
+        # fall through to the pool check: it would report "outside the pool"
+        # when the real problem is the address family, and subnet_of across
+        # families raises TypeError — which the `except ValueError` in
+        # validate_segment_format does not catch, turning a client error into a 500.
+        if network.version != 4:
+            logger.warning(f"Non-IPv4 segment rejected: {segment}")
+            raise HTTPException(
+                status_code=400,
+                detail=f"Only IPv4 segments are supported, got IPv{network.version} "
+                       f"address {segment}."
+            )
+        return network
+
+    @staticmethod
     def validate_segment_format(segment: str, site: str) -> None:
         """Validate that the segment is a proper network address inside the site's pool.
 
@@ -44,46 +94,7 @@ class NetworkValidators:
             )
 
         try:
-            # First validate that the segment includes explicit subnet mask
-            if '/' not in segment:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Invalid network format. Segment must include subnet mask (e.g., '{segment}/24')"
-                )
-
-            # Then validate that the segment is in proper network format.
-            # ip_network(strict=True) raises a plain ValueError when host bits
-            # are set (e.g. "192.168.1.5/24") — which is NOT an AddressValueError,
-            # so we must catch ValueError here.
-            try:
-                ipaddress.ip_network(segment, strict=True)
-            except ValueError:
-                try:
-                    correct_format = str(ipaddress.ip_network(segment, strict=False))
-                except ValueError:
-                    logger.warning(f"Invalid IP network format: {segment}")
-                    raise HTTPException(status_code=400, detail="Invalid IP network format")
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Invalid network format. Use network address '{correct_format}' instead of '{segment}'"
-                )
-
-            network = ipaddress.ip_network(segment, strict=False)
-
-            # This service is IPv4-only, and `segment` is an unvalidated string
-            # on the request model, so a syntactically valid IPv6 CIDR reaches
-            # here from any caller. Reject it by name rather than letting it
-            # fall through to the pool check: it would report "outside the pool"
-            # when the real problem is the address family, and subnet_of across
-            # families raises TypeError — which the `except ValueError` below
-            # does not catch, turning a client error into a 500.
-            if network.version != 4:
-                logger.warning(f"Non-IPv4 segment rejected: {segment}")
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Only IPv4 segments are supported, got IPv{network.version} "
-                           f"address {segment}."
-                )
+            network = NetworkValidators.validate_network_address(segment)
 
             # Enforce that the segment falls inside the site's allocatable pool.
             # A segment equal to the whole pool is permitted (subnet_of is

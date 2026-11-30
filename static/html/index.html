@@ -20,6 +20,11 @@
                 </span>
             </div>
 
+            <nav class="view-tabs" role="tablist" aria-label="View">
+                <button type="button" class="view-tab active" role="tab" aria-selected="true" aria-controls="viewSegments" data-view="segments"><svg viewBox="0 0 24 24" class="icon icon-sm"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg><span>Segments</span></button>
+                <button type="button" class="view-tab" role="tab" aria-selected="false" aria-controls="viewLayer2" data-view="layer2"><svg viewBox="0 0 24 24" class="icon icon-sm"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg><span>Layer 2</span></button>
+            </nav>
+
             <div class="app-header__actions">
                 <button type="button" id="refreshBtn" class="btn btn-secondary" title="Reload data from the database">
                     <svg viewBox="0 0 24 24" class="icon icon-sm"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
@@ -30,6 +35,8 @@
     </header>
 
     <main class="main">
+      <!-- View: Segments (layer 3) -->
+      <div class="view" id="viewSegments" role="tabpanel">
         <!-- Per-site statistics -->
         <section aria-label="Per-site statistics">
             <div class="stats-grid" id="statsGrid" aria-busy="true"></div>
@@ -62,7 +69,7 @@
                     </button>
                 </div>
 
-                <div class="segmented" role="tablist" aria-label="Filter by status">
+                <div class="segmented" id="statusTabs" role="tablist" aria-label="Filter by status">
                     <button type="button" class="segmented__tab active" role="tab" aria-selected="true" data-filter="all">All</button>
                     <button type="button" class="segmented__tab" role="tab" aria-selected="false" data-filter="available">Available</button>
                     <button type="button" class="segmented__tab" role="tab" aria-selected="false" data-filter="allocated">Allocated</button>
@@ -111,6 +118,74 @@
                 </table>
             </div>
         </section>
+      </div>
+
+      <!-- View: Layer 2 — one row per storage system, with its VLAN/subnet pairs -->
+      <div class="view" id="viewLayer2" role="tabpanel" hidden>
+        <section class="panel" aria-label="Layer 2 segments">
+            <div class="panel__head">
+                <h2 class="panel__title">
+                    <svg viewBox="0 0 24 24" class="icon"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+                    Layer 2 Segments
+                    <span class="panel__count" id="l2Count" aria-live="polite"></span>
+                </h2>
+                <div class="export-buttons">
+                    <button type="button" class="btn btn-secondary" id="l2ExportBtn">
+                        <svg viewBox="0 0 24 24" class="icon icon-sm"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                        CSV
+                    </button>
+                </div>
+            </div>
+
+            <div class="toolbar">
+                <div class="search">
+                    <svg viewBox="0 0 24 24" class="icon search__icon"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <input type="text" id="l2SearchInput" class="search__input"
+                           placeholder="Search storage name, cluster, VLAN ID, or segment…"
+                           aria-label="Search layer 2 segments" autocomplete="off" spellcheck="false">
+                    <button type="button" id="l2ClearSearch" class="search__clear" aria-label="Clear search">
+                        <svg viewBox="0 0 24 24" class="icon icon-sm"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    </button>
+                </div>
+
+                <div class="segmented" id="l2StatusTabs" role="tablist" aria-label="Filter by status">
+                    <button type="button" class="segmented__tab active" role="tab" aria-selected="true" data-value="">All</button>
+                    <button type="button" class="segmented__tab" role="tab" aria-selected="false" data-value="Available">Available</button>
+                    <button type="button" class="segmented__tab" role="tab" aria-selected="false" data-value="Allocated">Allocated</button>
+                </div>
+
+                <div class="segmented" id="l2OwnerTabs" role="tablist" aria-label="Filter by owner (allocated entries only)">
+                    <button type="button" class="segmented__tab active" role="tab" aria-selected="true" data-value="">Any owner</button>
+                    <button type="button" class="segmented__tab" role="tab" aria-selected="false" data-value="OCP">OCP</button>
+                    <button type="button" class="segmented__tab" role="tab" aria-selected="false" data-value="Redbull">Redbull</button>
+                </div>
+
+                <div class="site-filter">
+                    <label for="l2SiteFilter">Site</label>
+                    <select id="l2SiteFilter" class="select" aria-label="Filter by site">
+                        <option value="">All sites</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th scope="col">Vendor</th>
+                            <th scope="col">Site</th>
+                            <th scope="col">Cluster</th>
+                            <th scope="col">Segments<span class="th-sub">VLAN → subnet</span></th>
+                            <th scope="col">Storage Name</th>
+                            <th scope="col">Owner</th>
+                            <th scope="col">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="l2List"></tbody>
+                </table>
+            </div>
+        </section>
+      </div>
     </main>
 
     <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
