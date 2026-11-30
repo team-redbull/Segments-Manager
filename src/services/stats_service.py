@@ -5,7 +5,7 @@ from fastapi import HTTPException
 
 from ..utils.database_utils import DatabaseUtils
 from ..utils.database.statistics_utils import StatisticsUtils
-from ..config.settings import SITES
+from ..config.settings import SITES, APP_VERSION
 from ..utils.error_handlers import handle_db_errors, retry_on_network_error
 from ..utils.logging_decorators import log_operation_timing
 
@@ -53,6 +53,7 @@ class StatsService:
 
         health_data = {
             "status": "healthy",
+            "version": APP_VERSION,
             "timestamp": datetime.now().isoformat(),
             "sites": SITES,
             "storage_type": "mongodb",

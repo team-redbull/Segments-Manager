@@ -93,6 +93,7 @@ Use `--set mongodb.existingSecret=<name>` to source `MONGODB_URL` from an existi
 MONGODB_URL=mongodb://localhost:27017        # or mongodb+srv://... for Atlas
 MONGODB_DB_NAME=segments-manager                 # optional (default: segments-manager)
 MONGODB_LAYER2_COLLECTION=layer2_segments        # optional (default: layer2_segments)
+APP_VERSION=v0.1.20                              # optional: reported in /openapi.json and /api/health (default: dev)
 
 # Sites (Required) — the single source of truth for configured sites. JSON
 # keyed by site name; the list of sites is derived from its keys.
@@ -135,13 +136,13 @@ API_TOKEN=change-me-to-a-long-random-secret   # REQUIRED — the only credential
 | GET  | `/api/stats` | Per-site `total_segments` and `allocated` count |
 | GET  | `/api/health` | Health check (MongoDB connectivity) |
 | GET  | `/api/export/segments/{csv,excel}` | Export segments |
-| GET  | `/api/layer2-segments` | List layer 2 entries (filter by `site`, `status`, `vendor`, `owner`, `storage_name`) |
-| GET  | `/api/layer2-segments/by-segment?segment=` | Get the layer 2 entry holding a subnet (any of its subnets) |
-| POST | `/api/layer2-segments` | Create a layer 2 entry `{vendor, site, storage_name, segments: [{vlan_id, segment}]}` — the vendor fixes the segment count (PowerFlex: 4) *(auth)* |
-| DELETE | `/api/layer2-segments?segment=` | Delete the Available layer 2 entry holding a subnet *(auth)* |
-| POST | `/api/layer2-segments/allocate` | Allocate a free entry on a storage system `{cluster_name, site, vendor, storage_name, owner}`; idempotent per (cluster, site, storage), 409 on a different owner *(auth)* |
-| POST | `/api/layer2-segments/release` | Release by any of the entry's subnets `{segment}` (clears cluster and owner; idempotent) *(auth)* |
-| GET  | `/api/export/layer2-segments/csv` | Export layer 2 entries, one row per VLAN/subnet pair |
+| GET  | `/api/layer2-segments` | List storage arrays with their attached clusters (filter by `site`, `status`, `vendor`, `owner`, `storage_name`, `cluster_name`) |
+| GET  | `/api/layer2-segments/by-storage-name?storage_name=` | Get one storage array |
+| POST | `/api/layer2-segments` | Create a storage array `{vendor, site, storage_name, networks: [{vlan_id, segment}]}` — PowerFlex: exactly four VLAN → /16 networks *(auth)* |
+| DELETE | `/api/layer2-segments?storage_name=` | Delete a storage array with no clusters attached *(auth)* |
+| POST | `/api/layer2-segments/allocate` | Attach a cluster `{cluster_name, site, vendor, storage_name, owner}` — carves a /24 out of each of the array's /16s, on the same VLANs; idempotent per (array, cluster), 409 on a different owner, 503 when full *(auth)* |
+| POST | `/api/layer2-segments/release` | Detach a cluster `{storage_name, cluster_name}`; its /24s become free (idempotent) *(auth)* |
+| GET  | `/api/export/layer2-segments/csv` | Export layer 2, one row per array × cluster × VLAN |
 
 Single-segment operations are keyed by the segment **CIDR** (the natural key — unique and immutable), never by a database id: reads and deletes take it as a `?segment=` query parameter, writes carry it in the request body.
 
@@ -210,31 +211,40 @@ e.g. `["ocp4-upi-a", "ocp4-upi-b"]`; every other type's is a single string.
 
 Indexes: unique `{site, vlan_id}`, unique `{segment}`, `{cluster_name}`, `{site}`.
 
-Collection `layer2_segments` — one document per set of VLAN/subnet pairs on a storage system. A storage
-system serves many clusters, so `storage_name` repeats across documents; every subnet is unique, and
-any of a document's subnets identifies it:
+Collection `layer2_segments` — one document per storage array, keyed by `storage_name`. The array's
+`networks` are its vendor's VLAN → /16 pairs; each attached cluster holds one /24 carved out of every
+network, on the same VLANs:
 
 ```json
 {
   "vendor": "PowerFlex",
   "site": "site1",
   "storage_name": "pflex-s1-01",
-  "segments": [
-    {"vlan_id": 3101, "segment": "192.10.200.0/24"},
-    {"vlan_id": 3102, "segment": "192.10.201.0/24"},
-    {"vlan_id": 3103, "segment": "192.10.202.0/24"},
-    {"vlan_id": 3104, "segment": "192.10.203.0/24"}
+  "networks": [
+    {"vlan_id": 7,   "segment": "10.1.0.0/16"},
+    {"vlan_id": 42,  "segment": "10.2.0.0/16"},
+    {"vlan_id": 108, "segment": "10.3.0.0/16"},
+    {"vlan_id": 215, "segment": "10.4.0.0/16"}
   ],
-  "status": "Available",
-  "cluster_name": null,
-  "owner": null,
-  "allocated_at": null
+  "clusters": [
+    {
+      "cluster_name": "ocp4-prod-a",
+      "owner": "OCP",
+      "allocated_at": "2026-11-30T18:00:00Z",
+      "segments": [
+        {"vlan_id": 7,   "segment": "10.1.0.0/24"},
+        {"vlan_id": 42,  "segment": "10.2.0.0/24"},
+        {"vlan_id": 108, "segment": "10.3.0.0/24"},
+        {"vlan_id": 215, "segment": "10.4.0.0/24"}
+      ]
+    }
+  ]
 }
 ```
 
-Layer 2 VLANs and subnets are validated only against other layer 2 entries (not the
-`segments` collection) and have no site-pool rule. `cluster_name` and `owner`
-(`OCP` | `Redbull`) are allocation state.
+Array VLANs are unique per site and array networks never overlap; both are validated only against
+other arrays (not the `segments` collection), with no site-pool rule. The API also serves `status`
+(Allocated while any cluster is attached), `capacity` and `free`.
 
 ---
 

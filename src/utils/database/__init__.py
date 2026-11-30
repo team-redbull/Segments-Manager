@@ -8,7 +8,7 @@ Module structure:
 - segment_crud.py: Basic CRUD operations (create, read, update, delete)
 - segment_queries.py: Search and filter operations
 - statistics_utils.py: Statistics and aggregation
-- layer2_utils.py: Layer 2 entries (their own collection)
+- layer2_utils.py: Layer 2 storage arrays (their own collection)
 """
 
 from .allocation_utils import AllocationUtils
@@ -43,13 +43,12 @@ class DatabaseUtils:
     get_site_statistics = staticmethod(StatisticsUtils.get_site_statistics)
 
     # Layer 2 operations (separate collection)
-    get_layer2_entries = staticmethod(Layer2Utils.get_layer2_entries)
-    get_layer2_entry_by_segment = staticmethod(Layer2Utils.get_layer2_entry_by_segment)
-    create_layer2_entry = staticmethod(Layer2Utils.create_layer2_entry)
-    delete_available_layer2_entry = staticmethod(Layer2Utils.delete_available_layer2_entry)
-    find_layer2_allocation = staticmethod(Layer2Utils.find_layer2_allocation)
-    allocate_layer2_entry = staticmethod(Layer2Utils.allocate_layer2_entry)
-    release_layer2_entry = staticmethod(Layer2Utils.release_layer2_entry)
+    get_layer2_arrays = staticmethod(Layer2Utils.get_layer2_arrays)
+    get_layer2_array = staticmethod(Layer2Utils.get_layer2_array)
+    create_layer2_array = staticmethod(Layer2Utils.create_layer2_array)
+    delete_empty_layer2_array = staticmethod(Layer2Utils.delete_empty_layer2_array)
+    attach_layer2_cluster = staticmethod(Layer2Utils.attach_layer2_cluster)
+    detach_layer2_cluster = staticmethod(Layer2Utils.detach_layer2_cluster)
 
 
 # Export all classes for direct import if needed

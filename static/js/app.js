@@ -29,111 +29,107 @@ function quickSearchMatches(segment, needle) {
     );
 }
 
-// ---- Column visibility ------------------------------------------------------
-const ALL_COLUMNS = ["type", "site", "vlan_id", "epg_name", "segment", "dhcp", "cluster", "status"];
-let hiddenColumns = new Set();
+// ---- Table column tools: show/hide picker + Excel-style header filters ------
+// One context per table (Segments, Layer 2), so each keeps its own hidden
+// columns (remembered per table), header filters and filter options.
+//   valueOf(row, col) -> string, or an array of strings for a multi-valued
+//   cell (a row passes a column filter if ANY of its values is selected).
+function createTableContext({ rootId, storageKey, columns, labels, valueOf, reload }) {
+    return {
+        rootId, storageKey, columns, labels, valueOf, reload,
+        hidden: new Set(),
+        filters: {}, // { [col]: Set<string> } — a Set present means that column is actively filtered
+        baseRows: [], // rows after search/toolbar filters, before column filters — source for dropdown options
+        root() {
+            return document.getElementById(this.rootId) || document;
+        },
+    };
+}
 
-function loadHiddenColumns() {
+function loadHiddenColumns(ctx) {
     try {
-        const saved = JSON.parse(localStorage.getItem("sm-hidden-columns") || "[]");
-        hiddenColumns = new Set(saved.filter((c) => ALL_COLUMNS.includes(c)));
+        const saved = JSON.parse(localStorage.getItem(ctx.storageKey) || "[]");
+        ctx.hidden = new Set(saved.filter((c) => ctx.columns.includes(c)));
     } catch (e) {
-        hiddenColumns = new Set();
+        ctx.hidden = new Set();
     }
 }
 
-function saveHiddenColumns() {
+function saveHiddenColumns(ctx) {
     try {
-        localStorage.setItem("sm-hidden-columns", JSON.stringify([...hiddenColumns]));
+        localStorage.setItem(ctx.storageKey, JSON.stringify([...ctx.hidden]));
     } catch (e) {}
 }
 
-function applyColumnVisibility() {
-    document.querySelectorAll("[data-col]").forEach((el) => {
-        el.style.display = hiddenColumns.has(el.getAttribute("data-col")) ? "none" : "";
+function applyColumnVisibility(ctx) {
+    ctx.root().querySelectorAll("[data-col]").forEach((el) => {
+        el.style.display = ctx.hidden.has(el.getAttribute("data-col")) ? "none" : "";
     });
 }
 
-function toggleColumn(col, visible) {
-    if (visible) hiddenColumns.delete(col);
-    else hiddenColumns.add(col);
-    saveHiddenColumns();
-    applyColumnVisibility();
+function toggleColumn(ctx, col, visible) {
+    if (visible) ctx.hidden.delete(col);
+    else ctx.hidden.add(col);
+    saveHiddenColumns(ctx);
+    applyColumnVisibility(ctx);
 }
 
-// ---- Per-column header filters (Excel-style) --------------------------------
-const COLUMN_FILTER_LABELS = {
-    type: "Type",
-    site: "Site",
-    vlan_id: "VLAN ID",
-    epg_name: "EPG Name",
-    segment: "Network Segment",
-    dhcp: "DHCP",
-    cluster: "Cluster",
-    status: "Status",
-};
-
-function columnFilterValue(segment, col) {
-    switch (col) {
-        case "dhcp":
-            return segment.dhcp ? "On" : "Off";
-        case "status":
-            return segmentStatusLabel(segment);
-        case "cluster":
-            return clusterLabel(segment);
-        default:
-            return segment[col] === null || segment[col] === undefined ? "" : String(segment[col]);
-    }
+function columnFilterValues(ctx, row, col) {
+    const v = ctx.valueOf(row, col);
+    if (Array.isArray(v)) return v.length ? v.map((x) => String(x ?? "")) : [""];
+    return [v === null || v === undefined ? "" : String(v)];
 }
 
-let columnFilters = {}; // { [col]: Set<string> } — a Set present means that column is actively filtered
-let lastBaseSegments = []; // segments after search/status/site, before column filters — source for dropdown options
-let openFilterCol = null;
-let filterDraftSelected = null; // Set<string>, uncommitted until OK
-let filterDraftSearch = "";
-
-function segmentPassesColumnFilters(segment) {
-    return Object.keys(columnFilters).every((col) => {
-        const set = columnFilters[col];
-        if (!set) return true;
-        return set.has(columnFilterValue(segment, col));
-    });
+function rowPassesColumnFilters(ctx, row) {
+    return Object.entries(ctx.filters).every(([col, set]) =>
+        columnFilterValues(ctx, row, col).some((v) => set.has(v))
+    );
 }
 
-function columnOptions(col) {
+function hasColumnFilters(ctx) {
+    return Object.keys(ctx.filters).length > 0;
+}
+
+function columnOptions(ctx, col) {
     const values = new Set();
-    lastBaseSegments.forEach((s) => values.add(columnFilterValue(s, col)));
+    ctx.baseRows.forEach((r) => columnFilterValues(ctx, r, col).forEach((v) => values.add(v)));
     return [...values].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
 }
 
-function updateColumnFilterButtonStates() {
-    document.querySelectorAll(".col-filter-btn").forEach((btn) => {
+function updateColumnFilterButtonStates(ctx) {
+    ctx.root().querySelectorAll(".col-filter-btn").forEach((btn) => {
         const col = btn.getAttribute("data-filter-col");
-        btn.classList.toggle("is-active", !!columnFilters[col]);
+        btn.classList.toggle("is-active", !!ctx.filters[col]);
     });
 }
+
+let openFilter = null; // { ctx, col } — at most one header-filter popover is open
+let filterDraftSelected = null; // Set<string>, uncommitted until OK
+let filterDraftSearch = "";
 
 function closeColumnFilterPopover() {
     const popover = document.getElementById("colFilterPopover");
     if (popover) popover.remove();
-    if (openFilterCol) {
-        const btn = document.querySelector(`.col-filter-btn[data-filter-col="${openFilterCol}"]`);
+    if (openFilter) {
+        const btn = openFilter.ctx.root().querySelector(`.col-filter-btn[data-filter-col="${openFilter.col}"]`);
         if (btn) btn.setAttribute("aria-expanded", "false");
     }
-    openFilterCol = null;
+    openFilter = null;
     filterDraftSelected = null;
     filterDraftSearch = "";
 }
 
+function visibleFilterOptions() {
+    const options = columnOptions(openFilter.ctx, openFilter.col);
+    const needle = filterDraftSearch.trim().toLowerCase();
+    return needle ? options.filter((v) => (v === "" ? "(blank)" : v.toLowerCase()).includes(needle)) : options;
+}
+
 function renderColumnFilterPopover() {
     const popover = document.getElementById("colFilterPopover");
-    if (!popover || !openFilterCol) return;
+    if (!popover || !openFilter) return;
 
-    const options = columnOptions(openFilterCol);
-    const needle = filterDraftSearch.trim().toLowerCase();
-    const visible = needle
-        ? options.filter((v) => (v === "" ? "(blank)" : v.toLowerCase()).includes(needle))
-        : options;
+    const visible = visibleFilterOptions();
     const allVisibleSelected = visible.length > 0 && visible.every((v) => filterDraftSelected.has(v));
 
     const rows = visible
@@ -169,23 +165,23 @@ function renderColumnFilterPopover() {
     }
 }
 
-function openColumnFilterPopover(col, btn) {
-    if (openFilterCol === col) {
+function openColumnFilterPopover(ctx, col, btn) {
+    if (openFilter && openFilter.ctx === ctx && openFilter.col === col) {
         closeColumnFilterPopover();
         return;
     }
     closeColumnFilterPopover();
 
-    openFilterCol = col;
+    openFilter = { ctx, col };
     filterDraftSearch = "";
-    const options = columnOptions(col);
-    filterDraftSelected = columnFilters[col] ? new Set(columnFilters[col]) : new Set(options);
+    const options = columnOptions(ctx, col);
+    filterDraftSelected = ctx.filters[col] ? new Set(ctx.filters[col]) : new Set(options);
 
     const popover = document.createElement("div");
     popover.id = "colFilterPopover";
     popover.className = "col-filter-popover";
     popover.setAttribute("role", "dialog");
-    popover.setAttribute("aria-label", `Filter ${COLUMN_FILTER_LABELS[col] || col}`);
+    popover.setAttribute("aria-label", `Filter ${ctx.labels[col] || col}`);
     document.body.appendChild(popover);
     renderColumnFilterPopover();
 
@@ -195,23 +191,24 @@ function openColumnFilterPopover(col, btn) {
     btn.setAttribute("aria-expanded", "true");
 }
 
-function applyColumnFilterDraft(col) {
-    const options = columnOptions(col);
-    if (filterDraftSelected.size >= options.length) {
-        delete columnFilters[col];
+function applyColumnFilterDraft() {
+    const { ctx, col } = openFilter;
+    if (filterDraftSelected.size >= columnOptions(ctx, col).length) {
+        delete ctx.filters[col];
     } else {
-        columnFilters[col] = new Set(filterDraftSelected);
+        ctx.filters[col] = new Set(filterDraftSelected);
     }
     closeColumnFilterPopover();
-    updateColumnFilterButtonStates();
-    loadSegments(true);
+    updateColumnFilterButtonStates(ctx);
+    ctx.reload();
 }
 
-function clearColumnFilter(col) {
-    delete columnFilters[col];
+function clearColumnFilter() {
+    const { ctx, col } = openFilter;
+    delete ctx.filters[col];
     closeColumnFilterPopover();
-    updateColumnFilterButtonStates();
-    loadSegments(true);
+    updateColumnFilterButtonStates(ctx);
+    ctx.reload();
 }
 
 document.addEventListener("input", (e) => {
@@ -222,13 +219,9 @@ document.addEventListener("input", (e) => {
 });
 
 document.addEventListener("change", (e) => {
-    if (!openFilterCol) return;
+    if (!openFilter) return;
     if (e.target.id === "colFilterSelectAll") {
-        const needle = filterDraftSearch.trim().toLowerCase();
-        const options = columnOptions(openFilterCol);
-        const visible = needle
-            ? options.filter((v) => (v === "" ? "(blank)" : v.toLowerCase()).includes(needle))
-            : options;
+        const visible = visibleFilterOptions();
         if (e.target.checked) visible.forEach((v) => filterDraftSelected.add(v));
         else visible.forEach((v) => filterDraftSelected.delete(v));
         renderColumnFilterPopover();
@@ -241,8 +234,96 @@ document.addEventListener("change", (e) => {
 });
 
 document.addEventListener("click", (e) => {
-    if (e.target.id === "colFilterOkBtn") applyColumnFilterDraft(openFilterCol);
-    else if (e.target.id === "colFilterClearBtn") clearColumnFilter(openFilterCol);
+    if (!openFilter) return;
+    if (e.target.id === "colFilterOkBtn") applyColumnFilterDraft();
+    else if (e.target.id === "colFilterClearBtn") clearColumnFilter();
+});
+
+// Wire a table's header filter buttons and its "Show/hide columns" picker.
+const columnPickers = []; // [{ picker, button, popover }] — closed on outside click / Escape
+
+function closeColumnPickers() {
+    columnPickers.forEach(({ button, popover }) => {
+        popover.hidden = true;
+        button.setAttribute("aria-expanded", "false");
+    });
+}
+
+function bindTableTools(ctx, { pickerId, buttonId, popoverId }) {
+    loadHiddenColumns(ctx);
+    const popover = document.getElementById(popoverId);
+    const button = document.getElementById(buttonId);
+    popover.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        cb.checked = !ctx.hidden.has(cb.dataset.col);
+        cb.addEventListener("change", (e) => toggleColumn(ctx, e.target.dataset.col, e.target.checked));
+    });
+    applyColumnVisibility(ctx);
+
+    ctx.root().querySelectorAll(".col-filter-btn").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            openColumnFilterPopover(ctx, btn.getAttribute("data-filter-col"), btn);
+        });
+    });
+
+    button.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeColumnFilterPopover();
+        const wasHidden = popover.hidden;
+        closeColumnPickers();
+        popover.hidden = !wasHidden;
+        button.setAttribute("aria-expanded", String(!popover.hidden));
+    });
+    columnPickers.push({ picker: document.getElementById(pickerId), button, popover });
+}
+
+document.addEventListener("click", (e) => {
+    if (openFilter && !e.target.closest(".col-filter-btn") && !e.target.closest(".col-filter-popover")) {
+        closeColumnFilterPopover();
+    }
+    columnPickers.forEach(({ picker, button, popover }) => {
+        if (!popover.hidden && picker && !picker.contains(e.target)) {
+            popover.hidden = true;
+            button.setAttribute("aria-expanded", "false");
+        }
+    });
+});
+
+document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+        closeColumnFilterPopover();
+        closeColumnPickers();
+    }
+});
+
+// The Segments (layer 3) table.
+const SEGMENTS_TABLE = createTableContext({
+    rootId: "viewSegments",
+    storageKey: "sm-hidden-columns",
+    columns: ["type", "site", "vlan_id", "epg_name", "segment", "dhcp", "cluster", "status"],
+    labels: {
+        type: "Type",
+        site: "Site",
+        vlan_id: "VLAN ID",
+        epg_name: "EPG Name",
+        segment: "Network Segment",
+        dhcp: "DHCP",
+        cluster: "Cluster",
+        status: "Status",
+    },
+    valueOf(segment, col) {
+        switch (col) {
+            case "dhcp":
+                return segment.dhcp ? "On" : "Off";
+            case "status":
+                return segmentStatusLabel(segment);
+            case "cluster":
+                return clusterLabel(segment);
+            default:
+                return segment[col];
+        }
+    },
+    reload: () => loadSegments(true),
 });
 
 // ---- Inline SVG icons (kept in one place) ----------------------------------
@@ -651,7 +732,7 @@ async function loadSegments(showSkeleton = false, fresh = false) {
     const container = document.getElementById("segmentsList");
     if (showSkeleton && container) {
         container.innerHTML = rowSkeleton().repeat(8);
-        applyColumnVisibility();
+        applyColumnVisibility(SEGMENTS_TABLE);
     }
 
     try {
@@ -672,15 +753,15 @@ async function loadSegments(showSkeleton = false, fresh = false) {
             segments = segments.filter((s) => quickSearchMatches(s, needle));
         }
 
-        lastBaseSegments = segments;
+        SEGMENTS_TABLE.baseRows = segments;
 
-        const hasColumnFilters = Object.keys(columnFilters).length > 0;
-        if (hasColumnFilters) {
-            segments = segments.filter((s) => segmentPassesColumnFilters(s));
+        const columnFiltered = hasColumnFilters(SEGMENTS_TABLE);
+        if (columnFiltered) {
+            segments = segments.filter((s) => rowPassesColumnFilters(SEGMENTS_TABLE, s));
         }
         segments = sortSegments(segments);
 
-        const isFiltering = needle.length > 0 || hasColumnFilters;
+        const isFiltering = needle.length > 0 || columnFiltered;
 
         if (!segments || segments.length === 0) {
             updateSegmentCount(0);
@@ -724,7 +805,7 @@ async function loadSegments(showSkeleton = false, fresh = false) {
                 </tr>`;
             })
             .join("");
-        applyColumnVisibility();
+        applyColumnVisibility(SEGMENTS_TABLE);
         return true;
     } catch (error) {
         if (container) {
@@ -740,47 +821,126 @@ async function loadSegments(showSkeleton = false, fresh = false) {
 }
 
 // ---- Layer 2 view ------------------------------------------------------------
-// One row per storage system; its VLAN/subnet pairs render as one aligned
-// list in a single cell, so each VLAN always sits next to its own subnet. The
-// number of pairs is the vendor's rule (server-side) — nothing here assumes 4.
+// The API serves one entry per STORAGE ARRAY, with its networks (VLAN -> /16)
+// and the clusters attached to it (each with its own VLAN -> /24 pairs). The
+// table shows one row per (array, cluster) — an array with no clusters is one
+// Available row — and the Vendor, Site and Storage Name cells span all of an
+// array's rows. Pair lists render as one aligned VLAN -> subnet grid, sized for
+// the widest case so every grid in the table lines up. Nothing here assumes 4.
 const L2_COLSPAN = 7;
 let l2Status = "";
 let l2Owner = "";
 let l2Site = "";
 let l2SearchQuery = "";
 
-function l2SearchMatches(entry, needle) {
+const LAYER2_TABLE = createTableContext({
+    rootId: "viewLayer2",
+    storageKey: "sm-l2-hidden-columns",
+    columns: ["vendor", "site", "cluster", "segments", "storage", "owner", "status"],
+    labels: {
+        vendor: "Vendor",
+        site: "Site",
+        cluster: "Cluster",
+        segments: "Segments (VLAN)",
+        storage: "Storage Name",
+        owner: "Owner",
+        status: "Status",
+    },
+    valueOf(row, col) {
+        switch (col) {
+            case "vendor":
+                return row.array.vendor;
+            case "site":
+                return row.array.site;
+            case "cluster":
+                return row.cluster ? row.cluster.cluster_name : "";
+            case "segments": // filter by VLAN: a row matches if it carries any selected VLAN
+                return (row.cluster ? row.cluster.segments : []).map((p) => p.vlan_id);
+            case "storage":
+                return row.array.storage_name;
+            case "owner":
+                return row.cluster ? row.cluster.owner : "";
+            case "status":
+                return l2RowStatus(row);
+            default:
+                return "";
+        }
+    },
+    reload: () => loadLayer2(true),
+});
+
+function l2RowStatus(row) {
+    return row.cluster ? "Allocated" : "Available";
+}
+
+function l2Rows(arrays) {
+    return arrays.flatMap((array) =>
+        array.clusters && array.clusters.length
+            ? array.clusters.map((cluster) => ({ array, cluster }))
+            : [{ array, cluster: null }]
+    );
+}
+
+function l2SearchMatches(row, needle) {
+    const { array, cluster } = row;
     const hay = [
-        entry.vendor,
-        entry.site,
-        entry.storage_name,
-        entry.cluster_name,
-        entry.owner,
-        ...(entry.segments || []).flatMap((p) => [p.vlan_id, p.segment]),
+        array.vendor,
+        array.site,
+        array.storage_name,
+        ...(array.networks || []).flatMap((p) => [p.vlan_id, p.segment]),
     ];
+    if (cluster) {
+        hay.push(cluster.cluster_name, cluster.owner, ...(cluster.segments || []).flatMap((p) => [p.vlan_id, p.segment]));
+    }
     return hay.some((v) => String(v ?? "").toLowerCase().includes(needle));
 }
 
 function l2RowSkeleton() {
-    const cell = (w) => `<td><span class="skeleton" style="width:${w}"></span></td>`;
-    return "<tr>" + [ "70px", "60px", "90px", "170px", "110px", "60px", "80px" ].map(cell).join("") + "</tr>";
+    const cell = (col, w) => `<td data-col="${col}"><span class="skeleton" style="width:${w}"></span></td>`;
+    return (
+        "<tr>" +
+        cell("vendor", "70px") +
+        cell("site", "60px") +
+        cell("cluster", "90px") +
+        cell("segments", "200px") +
+        cell("storage", "110px") +
+        cell("owner", "60px") +
+        cell("status", "80px") +
+        "</tr>"
+    );
 }
 
-function updateLayer2Count(n) {
+function updateLayer2Count(arrays, clusters) {
     const el = document.getElementById("l2Count");
-    if (el) el.textContent = (Number(n) || 0) + (n === 1 ? " entry" : " entries");
+    if (!el) return;
+    const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    el.textContent = `${plural(arrays, "array")} · ${plural(clusters, "cluster")}`;
 }
 
-function renderLayer2Pairs(segments) {
-    if (!segments || segments.length === 0) return '<span class="cell-muted">—</span>';
-    const rows = segments
+// A VLAN -> subnet grid. Each half is its own copy target.
+function renderLayer2Pairs(pairs, { subnetLabel = "Segment", extraClass = "" } = {}) {
+    if (!pairs || pairs.length === 0) return '<span class="cell-muted">—</span>';
+    const rows = pairs
         .map(
             (p) => `<div class="l2-pair">
-                <span class="l2-vlan" tabindex="0" role="button" title="Copy VLAN ID" data-copy="${escapeHTML(p.vlan_id)}" data-copy-label="VLAN ID">${escapeHTML(p.vlan_id)}</span><span class="l2-cidr" tabindex="0" role="button" title="Copy segment" data-copy="${escapeHTML(p.segment)}" data-copy-label="Segment">${escapeHTML(p.segment)}</span>
+                <span class="l2-vlan" tabindex="0" role="button" title="Copy VLAN ID" data-copy="${escapeHTML(p.vlan_id)}" data-copy-label="VLAN ID">${escapeHTML(p.vlan_id)}</span><span class="l2-cidr" tabindex="0" role="button" title="Copy ${escapeHTML(subnetLabel.toLowerCase())}" data-copy="${escapeHTML(p.segment)}" data-copy-label="${escapeHTML(subnetLabel)}">${escapeHTML(p.segment)}</span>
             </div>`
         )
         .join("");
-    return `<div class="l2-pairs">${rows}</div>`;
+    return `<div class="l2-pairs ${extraClass}">${rows}</div>`;
+}
+
+function renderStorageCell(array) {
+    const attached = (array.clusters || []).length;
+    const capacity =
+        array.capacity !== undefined
+            ? `<span class="l2-capacity">${attached} attached · ${escapeHTML(array.free)} free</span>`
+            : "";
+    return `<div class="l2-storage">
+            <span class="storage-name">${escapeHTML(array.storage_name)}</span>
+            ${capacity}
+            ${renderLayer2Pairs(array.networks, { subnetLabel: "Network", extraClass: "l2-pairs--networks" })}
+        </div>`;
 }
 
 function ownerClass(owner) {
@@ -791,55 +951,86 @@ function ownerClass(owner) {
 async function loadLayer2(showSkeleton = false) {
     const container = document.getElementById("l2List");
     if (!container) return false;
-    if (showSkeleton) container.innerHTML = l2RowSkeleton().repeat(6);
+    if (showSkeleton) {
+        container.innerHTML = l2RowSkeleton().repeat(6);
+        applyColumnVisibility(LAYER2_TABLE);
+    }
 
     try {
-        const params = new URLSearchParams();
-        if (l2Status) params.append("status", l2Status);
-        if (l2Owner) params.append("owner", l2Owner);
-        if (l2Site) params.append("site", l2Site);
-        const qs = params.toString();
-        let entries = await fetchAPI("/layer2-segments" + (qs ? "?" + qs : ""));
+        const qs = l2Site ? "?" + new URLSearchParams({ site: l2Site }).toString() : "";
+        const arrays = await fetchAPI("/layer2-segments" + qs);
 
+        // Toolbar filters apply to ROWS: a row is one attached cluster, or an
+        // array with none (Available).
         const needle = l2SearchQuery.trim().toLowerCase();
-        if (needle) entries = entries.filter((e) => l2SearchMatches(e, needle));
+        let rows = l2Rows(arrays).filter(
+            (r) =>
+                (!l2Status || l2RowStatus(r) === l2Status) &&
+                (!l2Owner || (r.cluster && r.cluster.owner === l2Owner)) &&
+                (!needle || l2SearchMatches(r, needle))
+        );
+        LAYER2_TABLE.baseRows = rows;
+        const columnFiltered = hasColumnFilters(LAYER2_TABLE);
+        if (columnFiltered) rows = rows.filter((r) => rowPassesColumnFilters(LAYER2_TABLE, r));
 
-        updateLayer2Count(entries.length);
-        if (entries.length === 0) {
-            const filtering = needle || l2Status || l2Owner || l2Site;
+        const shownArrays = new Set(rows.map((r) => r.array.storage_name)).size;
+        updateLayer2Count(shownArrays, rows.filter((r) => r.cluster).length);
+
+        if (rows.length === 0) {
+            const filtering = needle || l2Status || l2Owner || l2Site || columnFiltered;
             container.innerHTML = emptyState(
                 ICONS.inbox,
-                filtering ? "No matches found" : "No layer 2 segments",
+                filtering ? "No matches found" : "No storage arrays",
                 filtering
                     ? "Try a different search term or filter, or clear the current filters."
-                    : "Layer 2 entries created through the API appear here.",
+                    : "Storage arrays created through the API appear here.",
                 L2_COLSPAN
             );
             return true;
         }
 
-        container.innerHTML = entries
-            .map((e) => {
-                const status = e.status || "Available";
-                return `
-                <tr>
-                    <td><span class="badge-soft">${escapeHTML(e.vendor)}</span></td>
-                    <td><span class="site-chip">${escapeHTML(e.site)}</span></td>
-                    <td>${e.cluster_name ? escapeHTML(e.cluster_name) : '<span class="cell-muted">—</span>'}</td>
-                    <td class="col-l2">${renderLayer2Pairs(e.segments)}</td>
-                    <td class="storage-name">${escapeHTML(e.storage_name)}</td>
-                    <td>${
-                        e.owner
-                            ? `<span class="badge-type ${ownerClass(e.owner)}">${escapeHTML(e.owner)}</span>`
+        // Group consecutive rows of the same array, so its shared cells can span them.
+        const groups = [];
+        rows.forEach((r) => {
+            const last = groups[groups.length - 1];
+            if (last && last.array === r.array) last.rows.push(r);
+            else groups.push({ array: r.array, rows: [r] });
+        });
+
+        container.innerHTML = groups
+            .map(({ array, rows: groupRows }) => {
+                const span = groupRows.length;
+                return groupRows
+                    .map((r, i) => {
+                        const status = l2RowStatus(r);
+                        const shared = (col, html, cls = "") =>
+                            i === 0
+                                ? `<td data-col="${col}" rowspan="${span}" class="l2-span ${cls}">${html}</td>`
+                                : "";
+                        return `
+                <tr class="${i === 0 ? "l2-group-start" : ""}">
+                    ${shared("vendor", `<span class="badge-soft">${escapeHTML(array.vendor)}</span>`)}
+                    ${shared("site", `<span class="site-chip">${escapeHTML(array.site)}</span>`)}
+                    <td data-col="cluster">${
+                        r.cluster ? escapeHTML(r.cluster.cluster_name) : '<span class="cell-muted">—</span>'
+                    }</td>
+                    <td data-col="segments" class="col-l2">${renderLayer2Pairs(r.cluster ? r.cluster.segments : [])}</td>
+                    ${shared("storage", renderStorageCell(array), "col-l2")}
+                    <td data-col="owner">${
+                        r.cluster && r.cluster.owner
+                            ? `<span class="badge-type ${ownerClass(r.cluster.owner)}">${escapeHTML(r.cluster.owner)}</span>`
                             : '<span class="cell-muted">—</span>'
                     }</td>
-                    <td><span class="badge ${status.toLowerCase()}">${escapeHTML(status)}</span></td>
+                    <td data-col="status"><span class="badge ${status.toLowerCase()}">${escapeHTML(status)}</span></td>
                 </tr>`;
+                    })
+                    .join("");
             })
             .join("");
+        applyColumnVisibility(LAYER2_TABLE);
         return true;
     } catch (error) {
-        updateLayer2Count(0);
+        updateLayer2Count(0, 0);
         container.innerHTML = emptyState(
             ICONS.alert,
             "Failed to load layer 2 segments",
@@ -886,6 +1077,7 @@ function bindSegmentedFilter(id, onChange) {
 }
 
 function initLayer2View() {
+    bindTableTools(LAYER2_TABLE, { pickerId: "l2ColumnsPicker", buttonId: "l2ColumnsBtn", popoverId: "l2ColumnsPopover" });
     bindSegmentedFilter("l2StatusTabs", (v) => {
         l2Status = v;
         loadLayer2(true);
@@ -1004,13 +1196,8 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     });
 
-    // Per-column header filters (Excel-style)
-    document.querySelectorAll(".col-filter-btn").forEach((btn) => {
-        btn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            openColumnFilterPopover(btn.getAttribute("data-filter-col"), btn);
-        });
-    });
+    // Per-column header filters (Excel-style) + "Show/hide columns" picker
+    bindTableTools(SEGMENTS_TABLE, { pickerId: "columnsPicker", buttonId: "columnsBtn", popoverId: "columnsPopover" });
 
     // Status tabs
     document.querySelectorAll("#statusTabs .segmented__tab").forEach((tab) => {
@@ -1063,48 +1250,6 @@ document.addEventListener("DOMContentLoaded", function () {
         clearSearch.classList.remove("visible");
         searchInput.focus();
         loadSegments(true);
-    });
-
-    // Column visibility ("funnel" picker)
-    loadHiddenColumns();
-    document.querySelectorAll('#columnsPopover input[type="checkbox"]').forEach((cb) => {
-        cb.checked = !hiddenColumns.has(cb.dataset.col);
-        cb.addEventListener("change", (e) => {
-            toggleColumn(e.target.dataset.col, e.target.checked);
-        });
-    });
-    applyColumnVisibility();
-
-    const columnsBtn = document.getElementById("columnsBtn");
-    const columnsPopover = document.getElementById("columnsPopover");
-    columnsBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        closeColumnFilterPopover();
-        columnsPopover.hidden = !columnsPopover.hidden;
-        columnsBtn.setAttribute("aria-expanded", String(!columnsPopover.hidden));
-    });
-
-    // Close popovers on outside click / Escape
-    document.addEventListener("click", (e) => {
-        if (
-            openFilterCol &&
-            !e.target.closest(".col-filter-btn") &&
-            !e.target.closest(".col-filter-popover")
-        ) {
-            closeColumnFilterPopover();
-        }
-        const columnsPicker = document.getElementById("columnsPicker");
-        if (!columnsPopover.hidden && columnsPicker && !columnsPicker.contains(e.target)) {
-            columnsPopover.hidden = true;
-            columnsBtn.setAttribute("aria-expanded", "false");
-        }
-    });
-    document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") {
-            closeColumnFilterPopover();
-            columnsPopover.hidden = true;
-            columnsBtn.setAttribute("aria-expanded", "false");
-        }
     });
 
     // Click-to-copy (VLAN ID, EPG name, network segment cells)

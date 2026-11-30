@@ -213,45 +213,40 @@ class SegmentRelease(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Layer 2 entries — their own collection (see src/database/mongo_layer2.py)
+# Layer 2 — storage arrays and the clusters attached to them
+# (their own collection; see src/database/mongo_layer2.py)
 # ---------------------------------------------------------------------------
 
 # Derived from the vendor profiles so a vendor can't be accepted here without a
-# profile saying how many segments it needs (and vice versa).
+# profile describing its networks (and vice versa).
 Layer2Vendor = Literal[tuple(LAYER2_VENDOR_PROFILES)]  # type: ignore[valid-type]
 
-# Who the storage is allocated for. Exact casing — callers send these values.
+# Who a cluster's segments are allocated for. Exact casing — callers send these.
 Layer2Owner = Literal["OCP", "Redbull"]
 
 
 class Layer2SegmentPair(BaseModel):
     """One VLAN and the subnet carried on it. Kept as a pair so the two can
-    never drift apart (a separate list of VLANs and of subnets would be
-    matched by position)."""
-    vlan_id: int = Field(ge=1, le=4094, description="VLAN ID (1-4094)", examples=[3101])
-    segment: str = Field(..., description="Subnet in CIDR notation", examples=["192.10.200.0/24"])
+    never drift apart (separate lists of VLANs and subnets would be matched by
+    position)."""
+    vlan_id: int = Field(ge=1, le=4094, description="VLAN ID (1-4094)", examples=[108])
+    segment: str = Field(..., description="Subnet in CIDR notation", examples=["10.1.0.0/16"])
 
     model_config = {"extra": "forbid"}
 
 
-class Layer2Entry(BaseModel):
-    """A layer 2 entry as created (POST /api/layer2-segments): one set of
-    VLAN/subnet pairs on a storage system.
+class Layer2Array(BaseModel):
+    """A storage array as created (POST /api/layer2-segments).
 
-    A storage system (e.g. one PowerFlex cluster) serves many OpenShift
-    clusters, so the same storage_name appears on many entries. Each subnet is
-    unique across all layer 2 entries, and any of an entry's subnets
-    identifies it.
-
-    How many pairs are required is a rule of the vendor (LAYER2_VENDOR_PROFILES
-    — PowerFlex needs 4), checked by the service. There is no status, cluster
-    or owner: an entry is born Available, and cluster_name and owner are
-    allocation state set by POST /api/layer2-segments/allocate.
+    `networks` are the array's own VLAN/subnet pairs — for PowerFlex exactly
+    four /16s (LAYER2_VENDOR_PROFILES). Clusters are NOT given here: they are
+    attached by POST /api/layer2-segments/allocate, which carves each cluster's
+    subnets out of these networks.
     """
     vendor: Layer2Vendor = Field(..., description="Storage vendor", examples=["PowerFlex"])
     site: str = Field(..., description="Site name (must be one of the configured sites)", examples=["site1"])
-    storage_name: str = Field(..., description="Storage system name (shared by every entry on that storage system)", examples=["pflex-s1-01"])
-    segments: List[Layer2SegmentPair] = Field(..., min_length=1, description="The entry's VLAN/subnet pairs")
+    storage_name: str = Field(..., description="Storage array name — unique, the array's identifier", examples=["pflex-s1-01"])
+    networks: List[Layer2SegmentPair] = Field(..., min_length=1, description="The array's VLAN/network pairs")
 
     model_config = {
         "extra": "forbid",
@@ -261,11 +256,11 @@ class Layer2Entry(BaseModel):
                     "vendor": "PowerFlex",
                     "site": "site1",
                     "storage_name": "pflex-s1-01",
-                    "segments": [
-                        {"vlan_id": 3101, "segment": "192.10.200.0/24"},
-                        {"vlan_id": 3102, "segment": "192.10.201.0/24"},
-                        {"vlan_id": 3103, "segment": "192.10.202.0/24"},
-                        {"vlan_id": 3104, "segment": "192.10.203.0/24"},
+                    "networks": [
+                        {"vlan_id": 7, "segment": "10.1.0.0/16"},
+                        {"vlan_id": 42, "segment": "10.2.0.0/16"},
+                        {"vlan_id": 108, "segment": "10.3.0.0/16"},
+                        {"vlan_id": 215, "segment": "10.4.0.0/16"},
                     ],
                 }
             ]
@@ -274,19 +269,20 @@ class Layer2Entry(BaseModel):
 
 
 class Layer2AllocationRequest(BaseModel):
-    """Request for POST /api/layer2-segments/allocate.
+    """Request for POST /api/layer2-segments/allocate: attach a cluster to a
+    storage array.
 
-    Takes any Available entry on the named storage system (of `vendor`, at
-    `site`). A cluster may connect to many storage systems, even of one vendor,
-    but to each through one entry: allocate is idempotent per (cluster_name,
-    site, storage_name) — asking again returns the same entry, or 409 if it was
-    allocated for a different owner.
+    The cluster gets one subnet carved out of each of the array's networks (the
+    lowest free one, at the same offset in every network), on the array's
+    VLANs. Idempotent per (storage_name, cluster_name): attaching an attached
+    cluster returns its existing segments — or 409 if it was attached for a
+    different owner. `site` and `vendor` must match the array's.
     """
-    cluster_name: str = Field(..., description="Cluster the segments are allocated to", examples=["ocp4-prod-a"])
-    site: str = Field(..., description="Site to allocate at", examples=["site1"])
-    vendor: Layer2Vendor = Field(..., description="Storage vendor", examples=["PowerFlex"])
-    storage_name: str = Field(..., description="Storage system to connect the cluster to", examples=["pflex-s1-01"])
-    owner: Layer2Owner = Field(..., description="Who the segments are allocated for", examples=["OCP"])
+    cluster_name: str = Field(..., description="Cluster to attach", examples=["ocp4-prod-a"])
+    site: str = Field(..., description="The array's site", examples=["site1"])
+    vendor: Layer2Vendor = Field(..., description="The array's vendor", examples=["PowerFlex"])
+    storage_name: str = Field(..., description="Storage array to attach the cluster to", examples=["pflex-s1-01"])
+    owner: Layer2Owner = Field(..., description="Who the cluster's segments are allocated for", examples=["OCP"])
 
     model_config = {
         "extra": "forbid",
@@ -303,19 +299,19 @@ class Layer2AllocationResponse(BaseModel):
     vendor: Layer2Vendor
     site: str
     storage_name: str
-    segments: List[Layer2SegmentPair]
     cluster_name: str
     owner: Layer2Owner
     allocated_at: datetime
+    segments: List[Layer2SegmentPair]
 
 
 class Layer2Release(BaseModel):
-    """Request for POST /api/layer2-segments/release, keyed by any one of the
-    entry's subnets (each is unique across layer 2), so no site, vendor,
-    storage or cluster is needed or accepted."""
-    segment: str = Field(..., description="Any subnet of the entry, in CIDR notation", examples=["192.10.200.0/24"])
+    """Request for POST /api/layer2-segments/release: detach a cluster from an
+    array (its subnets become free again). Idempotent."""
+    storage_name: str = Field(..., description="Storage array name", examples=["pflex-s1-01"])
+    cluster_name: str = Field(..., description="Cluster to detach", examples=["ocp4-prod-a"])
 
     model_config = {
         "extra": "forbid",
-        "json_schema_extra": {"examples": [{"segment": "192.10.200.0/24"}]},
+        "json_schema_extra": {"examples": [{"storage_name": "pflex-s1-01", "cluster_name": "ocp4-prod-a"}]},
     }

@@ -7,7 +7,7 @@ Module structure:
 - input_validators.py: Site, VLAN ID, EPG name, cluster name
 - network_validators.py: IP format, subnet masks, reserved IPs, overlap detection
 - organization_validators.py: Allocation state, uniqueness
-- layer2_validators.py: Layer 2 entries (storage name, vendor segment count, pairs)
+- layer2_validators.py: Layer 2 storage arrays (storage name, vendor networks)
 """
 
 from .input_validators import InputValidators
@@ -39,8 +39,7 @@ class Validators:
 
     # Layer 2 validation methods
     validate_storage_name = staticmethod(Layer2Validators.validate_storage_name)
-    validate_vendor_segment_count = staticmethod(Layer2Validators.validate_vendor_segment_count)
-    validate_layer2_pairs = staticmethod(Layer2Validators.validate_pairs)
+    validate_layer2_array_networks = staticmethod(Layer2Validators.validate_array_networks)
 
 
 # Export all classes for direct import if needed

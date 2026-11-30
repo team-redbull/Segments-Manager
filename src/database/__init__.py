@@ -17,13 +17,12 @@ from .mongo_segments import (
     release_cluster,
 )
 from .mongo_layer2 import (
-    get_layer2_entries,
-    get_layer2_entry_by_segment,
-    create_layer2_entry,
-    delete_available_layer2_entry,
-    find_layer2_allocation,
-    allocate_layer2_entry,
-    release_layer2_entry,
+    get_layer2_arrays,
+    get_layer2_array,
+    create_layer2_array,
+    delete_empty_layer2_array,
+    attach_layer2_cluster,
+    detach_layer2_cluster,
 )
 
 __all__ = [
@@ -40,11 +39,10 @@ __all__ = [
     "delete_segment",
     "allocate_segment",
     "release_cluster",
-    "get_layer2_entries",
-    "get_layer2_entry_by_segment",
-    "create_layer2_entry",
-    "delete_available_layer2_entry",
-    "find_layer2_allocation",
-    "allocate_layer2_entry",
-    "release_layer2_entry",
+    "get_layer2_arrays",
+    "get_layer2_array",
+    "create_layer2_array",
+    "delete_empty_layer2_array",
+    "attach_layer2_cluster",
+    "detach_layer2_cluster",
 ]

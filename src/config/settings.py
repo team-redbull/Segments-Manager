@@ -15,6 +15,11 @@ from .constants import SubnetConstraints
 # import on every entry path, so the file is loaded before any os.getenv call.
 load_dotenv()
 
+# The deployed version (the chart sets it to the image tag). Served as the
+# OpenAPI info.version and in /api/health, so a client can tell which build a
+# schema came from.
+APP_VERSION = os.getenv("APP_VERSION") or "dev"
+
 # MongoDB Configuration
 MONGODB_URL = os.getenv("MONGODB_URL")
 MONGODB_DB_NAME = os.getenv("MONGODB_DB_NAME", "segments-manager")

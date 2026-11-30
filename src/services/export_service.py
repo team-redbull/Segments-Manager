@@ -157,12 +157,14 @@ class ExportService:
             media_type="text/csv",
             headers={"Content-Disposition": f"attachment; filename={filename}"}
         )
-    # Layer 2 export: ONE ROW PER VLAN/SUBNET PAIR, so the file stays a flat
-    # table (a spreadsheet can't hold the nested list) while every row still
-    # carries its storage system, which keeps each VLAN next to its subnet.
+    # Layer 2 export: ONE ROW PER (array, cluster, VLAN), so the file stays a
+    # flat table (a spreadsheet can't hold the nested lists) while each row
+    # keeps a cluster's subnet next to its VLAN and the array network it was
+    # carved from. An array with no clusters exports its networks as
+    # Available rows with no cluster and no segment.
     LAYER2_COLUMNS = [
-        'Vendor', 'Site', 'Cluster Name', 'VLAN ID', 'Segment',
-        'Storage Name', 'Owner', 'Status', 'Allocated At',
+        'Vendor', 'Site', 'Storage Name', 'Cluster Name', 'Owner', 'Status',
+        'VLAN ID', 'Segment', 'Array Network', 'Allocated At',
     ]
 
     @staticmethod
@@ -174,25 +176,41 @@ class ExportService:
         status: Optional[str] = None,
         owner: Optional[str] = None,
     ) -> StreamingResponse:
-        """Export layer 2 entries as CSV (one row per VLAN/subnet pair)"""
+        """Export layer 2 as CSV, one row per (array, cluster, VLAN).
+
+        status / owner filter ROWS like the UI does: Allocated = cluster rows,
+        Available = rows of arrays with no clusters; owner = that owner's
+        cluster rows."""
         from .layer2_service import Layer2Service
 
-        entries = await Layer2Service.get_entries(site=site, status=status, owner=owner)
-        rows = [
-            {
-                'Vendor': e.get('vendor', ''),
-                'Site': e.get('site', ''),
-                'Cluster Name': e.get('cluster_name') or '',
-                'VLAN ID': pair.get('vlan_id', ''),
-                'Segment': pair.get('segment', ''),
-                'Storage Name': e.get('storage_name', ''),
-                'Owner': e.get('owner') or '',
-                'Status': e.get('status', ''),
-                'Allocated At': e.get('allocated_at') or '',
-            }
-            for e in entries
-            for pair in e.get('segments') or []
-        ]
+        arrays = await Layer2Service.get_arrays(site=site)
+        want_status = status.strip().lower() if status else None
+        rows = []
+        for a in arrays:
+            base = {'Vendor': a.get('vendor', ''), 'Site': a.get('site', ''), 'Storage Name': a.get('storage_name', '')}
+            networks = a.get('networks') or []
+            clusters = a.get('clusters') or []
+            if not clusters:
+                if want_status in (None, 'available') and owner is None:
+                    rows.extend({**base, 'Status': 'Available', 'VLAN ID': n.get('vlan_id', ''),
+                                 'Array Network': n.get('segment', '')} for n in networks)
+                continue
+            if want_status not in (None, 'allocated'):
+                continue
+            for c in clusters:
+                if owner is not None and c.get('owner') != owner:
+                    continue
+                for i, pair in enumerate(c.get('segments') or []):
+                    rows.append({
+                        **base,
+                        'Cluster Name': c.get('cluster_name', ''),
+                        'Owner': c.get('owner') or '',
+                        'Status': 'Allocated',
+                        'VLAN ID': pair.get('vlan_id', ''),
+                        'Segment': pair.get('segment', ''),
+                        'Array Network': networks[i].get('segment', '') if i < len(networks) else '',
+                        'Allocated At': c.get('allocated_at') or '',
+                    })
         csv_content = pd.DataFrame(rows, columns=ExportService.LAYER2_COLUMNS).to_csv(index=False)
 
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")

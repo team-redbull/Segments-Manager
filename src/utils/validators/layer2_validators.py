@@ -1,12 +1,14 @@
-"""Validators for layer 2 entries.
+"""Validators for layer 2 storage arrays.
 
-A layer 2 entry is validated only against OTHER layer 2 entries — its VLANs
-and subnets are independent of the layer 3 segments — and its subnets have no
-site-pool containment rule. Each subnet still gets the format, mask,
+An array is validated only against OTHER layer 2 arrays — its VLANs and
+networks are independent of the layer 3 segments — and its networks have no
+site-pool containment rule. Each network still gets the format, mask,
 reserved-range and size checks every layer 3 segment gets.
+
+Cluster subnets are not validated here: the allocator carves them out of the
+array's networks, so they are correct by construction.
 """
 
-import ipaddress
 import logging
 import re
 from typing import Any, Dict, List
@@ -21,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 
 class Layer2Validators:
-    """Validators for layer 2 entries"""
+    """Validators for layer 2 storage arrays"""
 
     @staticmethod
     def validate_storage_name(storage_name: str) -> None:
@@ -39,64 +41,69 @@ class Layer2Validators:
             )
 
     @staticmethod
-    def validate_vendor_segment_count(vendor: str, segments: List[Dict[str, Any]]) -> None:
-        """The number of VLAN/subnet pairs is the vendor's rule (its profile)."""
-        expected = LAYER2_VENDOR_PROFILES[vendor]["segment_count"]
-        if len(segments) != expected:
+    def validate_array_networks(
+        vendor: str, site: str, networks: List[Dict[str, Any]], existing_arrays: List[Dict[str, Any]]
+    ) -> None:
+        """Validate an array's VLAN/network pairs against its vendor profile,
+        against each other, and against every existing array.
+
+        - count and prefix length come from the vendor profile
+        - VLAN IDs are unique per site across arrays (clusters on ONE array
+          reuse its VLANs; two arrays at a site may not share one)
+        - networks may not overlap any other array's, at any site
+        """
+        profile = LAYER2_VENDOR_PROFILES[vendor]
+        if len(networks) != profile["network_count"]:
             raise HTTPException(
                 status_code=400,
-                detail=f"A {vendor} entry needs exactly {expected} segments, got {len(segments)}",
+                detail=f"A {vendor} array needs exactly {profile['network_count']} networks, got {len(networks)}",
             )
 
-    @staticmethod
-    def validate_pairs(site: str, segments: List[Dict[str, Any]], existing_entries: List[Dict[str, Any]]) -> None:
-        """Validate an entry's VLAN/subnet pairs on their own, against each
-        other, and against every existing layer 2 entry.
-
-        - VLAN IDs are unique per site across layer 2 entries.
-        - Subnets may not overlap any layer 2 subnet, at any site (mirrors the
-          layer 3 rule, which is global too).
-        """
-        networks = []
-        for pair in segments:
+        parsed = []
+        for pair in networks:
             InputValidators.validate_vlan_id(pair["vlan_id"])
             network = NetworkValidators.validate_network_address(pair["segment"])
+            if network.prefixlen != profile["network_prefix"]:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{vendor} array networks are /{profile['network_prefix']}s, got {pair['segment']}",
+                )
             NetworkValidators.validate_subnet_mask(pair["segment"])
             NetworkValidators.validate_no_reserved_ips(pair["segment"])
             NetworkValidators.validate_network_broadcast_gateway(pair["segment"])
-            networks.append((pair, network))
+            parsed.append((pair, network))
 
-        # Within the entry itself — a multikey unique index can't see these.
+        # Within the array itself — a multikey unique index can't see these.
         seen_vlans = set()
-        for i, (pair, network) in enumerate(networks):
+        for i, (pair, network) in enumerate(parsed):
             if pair["vlan_id"] in seen_vlans:
-                raise HTTPException(status_code=400, detail=f"VLAN {pair['vlan_id']} appears more than once in this entry")
+                raise HTTPException(status_code=400, detail=f"VLAN {pair['vlan_id']} appears more than once in this array")
             seen_vlans.add(pair["vlan_id"])
-            for other, other_network in networks[i + 1:]:
+            for other, other_network in parsed[i + 1:]:
                 if network.overlaps(other_network):
                     raise HTTPException(
                         status_code=400,
-                        detail=f"Subnet {pair['segment']} overlaps {other['segment']} in this entry",
+                        detail=f"Network {pair['segment']} overlaps {other['segment']} in this array",
                     )
 
-        # Against existing layer 2 entries.
-        for entry in existing_entries:
-            for existing in entry.get("segments") or []:
-                if entry.get("site") == site and existing.get("vlan_id") in seen_vlans:
+        # Against existing arrays.
+        for array in existing_arrays:
+            for existing in array.get("networks") or []:
+                if array.get("site") == site and existing.get("vlan_id") in seen_vlans:
                     raise HTTPException(
                         status_code=400,
                         detail=f"VLAN {existing['vlan_id']} is already used at site '{site}' "
-                               f"by a layer 2 entry on '{entry.get('storage_name')}'",
+                               f"by storage array '{array.get('storage_name')}'",
                     )
                 try:
-                    existing_network = ipaddress.ip_network(existing.get("segment", ""), strict=False)
-                except ValueError:
-                    logger.warning(f"Skipping invalid stored layer 2 subnet: {existing.get('segment')}")
+                    existing_network = NetworkValidators.validate_network_address(existing.get("segment", ""))
+                except HTTPException:
+                    logger.warning(f"Skipping invalid stored layer 2 network: {existing.get('segment')}")
                     continue
-                for pair, network in networks:
+                for pair, network in parsed:
                     if network.overlaps(existing_network):
                         raise HTTPException(
                             status_code=400,
-                            detail=f"Subnet {pair['segment']} overlaps {existing['segment']} of a layer 2 entry "
-                                   f"on '{entry.get('storage_name')}' (site {entry.get('site')}, VLAN {existing.get('vlan_id')})",
+                            detail=f"Network {pair['segment']} overlaps {existing['segment']} of storage array "
+                                   f"'{array.get('storage_name')}' (site {array.get('site')}, VLAN {existing.get('vlan_id')})",
                         )

@@ -821,7 +821,7 @@ thead th[data-sort] {
     user-select: none;
     transition: color var(--dur) var(--ease);
 }
-thead th[data-sort] .th-inner {
+thead th .th-inner {
     display: inline-flex;
     align-items: center;
 }
@@ -1064,10 +1064,16 @@ td.col-l2 {
     font-family: var(--font-mono);
     font-weight: 600;
 }
-/* VLAN | subnet pairs: one aligned row per pair; each half copies on its own. */
+/* VLAN | subnet pairs: one aligned row per pair; each half copies on its own.
+   Both columns are sized for the WORST CASE — a 3-digit VLAN and a subnet with
+   3 digits in every octet ("255.255.255.255/24" = 18 characters) — so every
+   grid in the table has the same width whatever its values. `ch` resolves in
+   this element's monospace font, where every digit is exactly 1ch wide; the
+   +20px is the cells' horizontal padding. A 4-digit VLAN still fits (minmax
+   lets that one grid grow) but breaks the alignment for its row. */
 .l2-pairs {
     display: inline-grid;
-    grid-template-columns: auto auto;
+    grid-template-columns: minmax(calc(3ch + 20px), max-content) minmax(calc(18ch + 20px), max-content);
     vertical-align: middle;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
@@ -1093,8 +1099,7 @@ td.col-l2 {
     color: var(--text);
     background: var(--surface-2);
     border-right: 1px solid var(--border);
-    text-align: right;
-    min-width: 58px;
+    text-align: center;
 }
 .l2-cidr {
     color: var(--text-muted);
@@ -1104,6 +1109,33 @@ td.col-l2 {
     background: var(--accent-soft);
     color: var(--primary-hover);
     outline: none;
+}
+
+/* Array-level cells (vendor, site, storage) span all of an array's cluster
+   rows; a stronger rule separates one array from the next. */
+td.l2-span {
+    vertical-align: top;
+}
+tbody tr.l2-group-start:not(:first-child) td {
+    border-top: 1px solid var(--border-strong);
+}
+.l2-storage {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+}
+.l2-capacity {
+    font-size: 0.75rem;
+    color: var(--text-faint);
+}
+/* The array's own networks — reference data, quieter than cluster segments. */
+.l2-pairs--networks .l2-vlan {
+    font-weight: 600;
+    color: var(--text-muted);
+}
+.l2-pairs--networks .l2-cidr {
+    color: var(--text-faint);
 }
 
 .owner-ocp { --type-c: var(--owner-ocp); }

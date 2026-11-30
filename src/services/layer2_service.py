@@ -1,171 +1,233 @@
-"""Layer 2 entries: one set of VLAN/subnet pairs on a storage system.
+"""Layer 2: storage arrays and the clusters attached to them.
 
 Stored in their own collection (MONGODB_LAYER2_COLLECTION), apart from the
 layer 3 segments, and validated only against each other.
 
-- A storage system (storage_name) serves many OpenShift clusters, so it
-  appears on many entries.
-- A cluster may connect to many storage systems, even of one vendor, through
-  one entry per storage system.
-- Every subnet is unique across layer 2, so any of an entry's subnets
-  identifies it (get, delete, release).
-
-Lifecycle mirrors the segments': Available -> Allocated -> Available, where
-cluster_name and owner are allocation state (set by allocate, cleared by
-release).
+- An ARRAY (storage_name, unique) exposes its vendor's networks — PowerFlex:
+  four VLAN -> /16 pairs.
+- Many clusters attach to one array; each gets one /24 carved out of each of
+  the array's networks, on the same VLANs. The allocator picks the lowest
+  offset free in every network, so a cluster's four subnets line up
+  (10.1.N.0/24, 10.2.N.0/24, ...).
+- A cluster may attach to many arrays, even of one vendor.
 """
 
+import asyncio
+import ipaddress
 import logging
+import random
 from typing import Optional, List, Dict, Any
 
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 
+from ..config.constants import LAYER2_VENDOR_PROFILES
 from ..config.settings import resolve_site
 from ..database import STATUS_AVAILABLE, STATUS_ALLOCATED
-from ..models.schemas import Layer2Entry, Layer2AllocationRequest, Layer2AllocationResponse
+from ..models.schemas import Layer2Array, Layer2AllocationRequest, Layer2AllocationResponse
 from ..utils.database_utils import DatabaseUtils
 from ..utils.validators import Validators
 from ..utils.error_handlers import handle_db_errors, retry_on_network_error
 from ..utils.logging_decorators import log_operation_timing
+from ..utils.time_utils import get_current_utc
 
 logger = logging.getLogger(__name__)
 
 _STATUSES = {s.lower(): s for s in (STATUS_AVAILABLE, STATUS_ALLOCATED)}
 
+# A concurrent attach to the same array can take the offset this call chose;
+# the attach is conditional, so the loser re-reads and picks again. Every racer
+# picks the same lowest offset, so each round has one winner: retry generously,
+# with a small growing random backoff so the racers spread out.
+_ATTACH_ATTEMPTS = 30
+_ATTACH_BACKOFF_S = 0.01
+
+
+def _slots(vendor: str) -> int:
+    profile = LAYER2_VENDOR_PROFILES[vendor]
+    return 2 ** (profile["cluster_prefix"] - profile["network_prefix"])
+
+
+def _with_derived(array: Dict[str, Any]) -> Dict[str, Any]:
+    """Add the read-only fields the API serves: status (Allocated while any
+    cluster is attached), and the array's cluster capacity."""
+    clusters = array.get("clusters") or []
+    capacity = _slots(array["vendor"]) if array.get("vendor") in LAYER2_VENDOR_PROFILES else 0
+    return {
+        **array,
+        "status": STATUS_ALLOCATED if clusters else STATUS_AVAILABLE,
+        "capacity": capacity,
+        "free": max(capacity - len(clusters), 0),
+    }
+
+
+def _carve(array: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    """The subnets for the next cluster: the lowest offset free in EVERY
+    network, one /cluster_prefix per network on that network's VLAN.
+    None when the array is full."""
+    profile = LAYER2_VENDOR_PROFILES[array["vendor"]]
+    shift = 32 - profile["cluster_prefix"]
+    networks = [ipaddress.ip_network(n["segment"]) for n in array["networks"]]
+
+    used = set()
+    for cluster in array.get("clusters") or []:
+        for pair in cluster.get("segments") or []:
+            sub = ipaddress.ip_network(pair["segment"], strict=False)
+            for net in networks:
+                if sub.version == net.version and sub.subnet_of(net):
+                    first = (int(sub.network_address) - int(net.network_address)) >> shift
+                    width = max(1, 2 ** (profile["cluster_prefix"] - sub.prefixlen))
+                    used.update(range(first, first + width))
+                    break
+
+    for offset in range(_slots(array["vendor"])):
+        if offset not in used:
+            return [
+                {
+                    "vlan_id": n["vlan_id"],
+                    "segment": str(ipaddress.ip_network(
+                        (int(net.network_address) + (offset << shift), profile["cluster_prefix"])
+                    )),
+                }
+                for n, net in zip(array["networks"], networks)
+            ]
+    return None
+
 
 class Layer2Service:
-    """Service class for layer 2 entries"""
+    """Service class for layer 2 storage arrays"""
 
     @staticmethod
     def _canonical_site(site: str) -> str:
         """Validate a site and return its configured spelling, so every stored
-        entry uses one spelling and queries can match exactly."""
+        array uses one spelling and queries can match exactly."""
         Validators.validate_site(site)
         return resolve_site(site)
 
     @staticmethod
-    async def _get_or_404(segment: str) -> Dict[str, Any]:
-        """Resolve an entry by any one of its subnets."""
-        entry = await DatabaseUtils.get_layer2_entry_by_segment(segment.strip())
-        if not entry:
-            raise HTTPException(status_code=404, detail=f"No layer 2 entry holds segment {segment}")
-        return entry
+    async def _get_or_404(storage_name: str) -> Dict[str, Any]:
+        array = await DatabaseUtils.get_layer2_array(storage_name.strip())
+        if not array:
+            raise HTTPException(status_code=404, detail=f"Storage array not found: {storage_name}")
+        return array
 
     @staticmethod
-    def _allocation_response(entry: Dict[str, Any]) -> Layer2AllocationResponse:
+    def _response(array: Dict[str, Any], cluster: Dict[str, Any]) -> Layer2AllocationResponse:
         return Layer2AllocationResponse(
-            vendor=entry["vendor"],
-            site=entry["site"],
-            storage_name=entry["storage_name"],
-            segments=entry["segments"],
-            cluster_name=entry["cluster_name"],
-            owner=entry["owner"],
-            allocated_at=entry["allocated_at"],
+            vendor=array["vendor"],
+            site=array["site"],
+            storage_name=array["storage_name"],
+            cluster_name=cluster["cluster_name"],
+            owner=cluster["owner"],
+            allocated_at=cluster["allocated_at"],
+            segments=cluster["segments"],
         )
 
     @staticmethod
-    def _existing_or_conflict(existing: Dict[str, Any], request: Layer2AllocationRequest) -> Layer2AllocationResponse:
-        """Idempotent re-allocation: the same request gets the same entry back;
-        a different owner or vendor is a conflict rather than a silent
-        overwrite or a silent substitute."""
-        for field in ("owner", "vendor"):
-            if existing.get(field) != getattr(request, field):
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Cluster {existing['cluster_name']} already holds layer 2 segments on "
-                           f"'{existing['storage_name']}' at {existing['site']} with {field} "
-                           f"{existing.get(field)}, not {getattr(request, field)}",
-                )
-        return Layer2Service._allocation_response(existing)
+    def _attached(array: Dict[str, Any], cluster_name: str) -> Optional[Dict[str, Any]]:
+        return next((c for c in array.get("clusters") or [] if c.get("cluster_name") == cluster_name), None)
 
     @staticmethod
     @handle_db_errors
     @retry_on_network_error(max_retries=3)
-    @log_operation_timing("get_layer2_entries", threshold_ms=1000)
-    async def get_entries(
+    @log_operation_timing("get_layer2_arrays", threshold_ms=1000)
+    async def get_arrays(
         site: Optional[str] = None,
         status: Optional[str] = None,
         vendor: Optional[str] = None,
         owner: Optional[str] = None,
         storage_name: Optional[str] = None,
+        cluster_name: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """List entries. Filters are exact, except site and status, which are
-        case-insensitive like the segments list. An unknown site or status
-        matches nothing."""
+        """List arrays. site and status are case-insensitive like the segments
+        list; the rest are exact. status: Allocated = has clusters, Available =
+        has none. owner / cluster_name match arrays with such a cluster
+        attached (the whole array is returned)."""
+        query: Dict[str, Any] = {}
         if site is not None:
-            site = resolve_site(site) or site
+            query["site"] = resolve_site(site) or site
+        if vendor is not None:
+            query["vendor"] = vendor
+        if storage_name is not None:
+            query["storage_name"] = storage_name
+        if owner is not None:
+            query["clusters.owner"] = owner
+        if cluster_name is not None:
+            query["clusters.cluster_name"] = cluster_name
         if status is not None:
-            status = _STATUSES.get(status.strip().lower(), status)
-        return await DatabaseUtils.get_layer2_entries(
-            site=site, status=status, vendor=vendor, owner=owner, storage_name=storage_name
-        )
+            canonical = _STATUSES.get(status.strip().lower())
+            if canonical == STATUS_ALLOCATED:
+                query["clusters.0"] = {"$exists": True}
+            elif canonical == STATUS_AVAILABLE:
+                query["clusters.0"] = {"$exists": False}
+            else:
+                return []
+        return [_with_derived(a) for a in await DatabaseUtils.get_layer2_arrays(query)]
 
     @staticmethod
     @handle_db_errors
     @retry_on_network_error(max_retries=3)
-    @log_operation_timing("get_layer2_entry_by_segment", threshold_ms=500)
-    async def get_entry(segment: str) -> Dict[str, Any]:
-        return await Layer2Service._get_or_404(segment)
+    @log_operation_timing("get_layer2_array", threshold_ms=500)
+    async def get_array(storage_name: str) -> Dict[str, Any]:
+        return _with_derived(await Layer2Service._get_or_404(storage_name))
 
     @staticmethod
     @handle_db_errors
     @retry_on_network_error(max_retries=3)
-    @log_operation_timing("create_layer2_entry", threshold_ms=2000)
-    async def create_entry(entry: Layer2Entry) -> Dict[str, Any]:
-        storage_name = entry.storage_name.strip()
-        logger.info(f"Creating layer 2 entry: vendor={entry.vendor}, site={entry.site}, storage={storage_name}")
+    @log_operation_timing("create_layer2_array", threshold_ms=2000)
+    async def create_array(array: Layer2Array) -> Dict[str, Any]:
+        storage_name = array.storage_name.strip()
+        logger.info(f"Creating storage array: vendor={array.vendor}, site={array.site}, storage={storage_name}")
 
-        site = Layer2Service._canonical_site(entry.site)
+        site = Layer2Service._canonical_site(array.site)
         Validators.validate_storage_name(storage_name)
-        segments = [{"vlan_id": p.vlan_id, "segment": p.segment.strip()} for p in entry.segments]
-        Validators.validate_vendor_segment_count(entry.vendor, segments)
+        networks = [{"vlan_id": p.vlan_id, "segment": p.segment.strip()} for p in array.networks]
 
-        existing = await DatabaseUtils.get_layer2_entries()
-        Validators.validate_layer2_pairs(site, segments, existing)
+        existing = await DatabaseUtils.get_layer2_arrays()
+        if any(a.get("storage_name") == storage_name for a in existing):
+            raise HTTPException(status_code=400, detail=f"Storage array '{storage_name}' already exists")
+        Validators.validate_layer2_array_networks(array.vendor, site, networks, existing)
 
         try:
-            await DatabaseUtils.create_layer2_entry({
-                "vendor": entry.vendor,
+            created = await DatabaseUtils.create_layer2_array({
+                "vendor": array.vendor,
                 "site": site,
                 "storage_name": storage_name,
-                "segments": segments,
+                "networks": networks,
             })
         except DuplicateKeyError:
             # Validation passed, so a unique index only fires on a concurrent create.
             raise HTTPException(
                 status_code=409,
-                detail="Conflicts with a layer 2 entry created concurrently (VLAN or subnet); retry",
+                detail="Conflicts with a storage array created concurrently (name, VLAN or network); retry",
             )
 
-        logger.info(f"Created layer 2 entry on {storage_name}: {[s['segment'] for s in segments]}")
-        return {
-            "message": "Layer 2 entry created",
-            "storage_name": storage_name,
-            "segments": [s["segment"] for s in segments],
-        }
+        logger.info(f"Created storage array {storage_name}")
+        return {"message": "Storage array created", "array": _with_derived(created)}
 
     @staticmethod
     @handle_db_errors
     @retry_on_network_error(max_retries=3)
-    @log_operation_timing("delete_layer2_entry", threshold_ms=2000)
-    async def delete_entry(segment: str) -> Dict[str, str]:
-        entry = await Layer2Service._get_or_404(segment)
-        if entry.get("status") == STATUS_ALLOCATED:
-            raise HTTPException(status_code=400, detail="Cannot delete an allocated layer 2 entry — release it first")
-        if not await DatabaseUtils.delete_available_layer2_entry(entry["_id"]):
-            raise HTTPException(status_code=409, detail="Layer 2 entry was allocated concurrently; release it first")
-        logger.info(f"Deleted layer 2 entry on {entry['storage_name']} holding {segment}")
-        return {"message": "Layer 2 entry deleted"}
+    @log_operation_timing("delete_layer2_array", threshold_ms=2000)
+    async def delete_array(storage_name: str) -> Dict[str, str]:
+        array = await Layer2Service._get_or_404(storage_name)
+        if not await DatabaseUtils.delete_empty_layer2_array(array["storage_name"]):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Storage array '{array['storage_name']}' still has clusters attached — release them first",
+            )
+        logger.info(f"Deleted storage array {array['storage_name']}")
+        return {"message": "Storage array deleted"}
 
     @staticmethod
     @handle_db_errors
     @retry_on_network_error(max_retries=3)
-    @log_operation_timing("allocate_layer2_entry", threshold_ms=2000)
+    @log_operation_timing("allocate_layer2", threshold_ms=2000)
     async def allocate(request: Layer2AllocationRequest) -> Layer2AllocationResponse:
-        """Allocate any Available entry on the named storage system.
+        """Attach a cluster to an array, carving its subnets.
 
-        Idempotent per (cluster_name, site, storage_name) — see _existing_or_conflict.
+        Idempotent per (storage_name, cluster_name): an attached cluster gets
+        its existing segments back, or 409 if it was attached for another owner.
         """
         logger.info(
             f"Layer 2 allocation request: cluster={request.cluster_name}, site={request.site}, "
@@ -173,50 +235,62 @@ class Layer2Service:
         )
         site = Layer2Service._canonical_site(request.site)
         cluster_name = request.cluster_name.strip()
-        storage_name = request.storage_name.strip()
         Validators.validate_cluster_name(cluster_name)
-        Validators.validate_storage_name(storage_name)
+        Validators.validate_storage_name(request.storage_name.strip())
 
-        existing = await DatabaseUtils.find_layer2_allocation(cluster_name, site, storage_name)
-        if existing:
-            return Layer2Service._existing_or_conflict(existing, request)
+        for attempt in range(_ATTACH_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(random.uniform(0, _ATTACH_BACKOFF_S * attempt))
+            array = await Layer2Service._get_or_404(request.storage_name)
+            if array["site"] != site or array["vendor"] != request.vendor:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Storage array '{array['storage_name']}' is a {array['vendor']} array at "
+                           f"{array['site']}, not a {request.vendor} array at {site}",
+                )
 
-        try:
-            allocated = await DatabaseUtils.allocate_layer2_entry(
-                site, request.vendor, storage_name, cluster_name, request.owner
-            )
-        except DuplicateKeyError:
-            # A concurrent request for the same cluster and storage won the
-            # race; the partial unique index refused this one, so nothing changed.
-            existing = await DatabaseUtils.find_layer2_allocation(cluster_name, site, storage_name)
-            if not existing:
-                raise HTTPException(status_code=409, detail="Concurrent allocation conflict; retry")
-            return Layer2Service._existing_or_conflict(existing, request)
+            attached = Layer2Service._attached(array, cluster_name)
+            if attached:
+                if attached.get("owner") != request.owner:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Cluster {cluster_name} is already attached to '{array['storage_name']}' "
+                               f"for owner {attached.get('owner')}, not {request.owner}",
+                    )
+                return Layer2Service._response(array, attached)
 
-        if not allocated:
-            raise HTTPException(
-                status_code=503,
-                detail=f"No available {request.vendor} layer 2 segments on '{storage_name}' at site: {site}",
-            )
-        logger.info(
-            f"Allocated layer 2 segments {[s['segment'] for s in allocated['segments']]} on "
-            f"{storage_name} to {cluster_name} ({request.owner})"
-        )
-        return Layer2Service._allocation_response(allocated)
+            segments = _carve(array)
+            if segments is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Storage array '{array['storage_name']}' is full "
+                           f"({_slots(array['vendor'])} clusters attached)",
+                )
+            cluster = {
+                "cluster_name": cluster_name,
+                "owner": request.owner,
+                "allocated_at": get_current_utc(),
+                "segments": segments,
+            }
+            if await DatabaseUtils.attach_layer2_cluster(array["_id"], cluster):
+                logger.info(
+                    f"Attached {cluster_name} ({request.owner}) to {array['storage_name']}: "
+                    f"{[s['segment'] for s in segments]}"
+                )
+                return Layer2Service._response(array, cluster)
+            # A concurrent attach took this cluster or these subnets: re-read.
+
+        raise HTTPException(status_code=409, detail="Concurrent allocations on this storage array; retry")
 
     @staticmethod
     @handle_db_errors
     @retry_on_network_error(max_retries=3)
-    @log_operation_timing("release_layer2_entry", threshold_ms=2000)
-    async def release(segment: str) -> Dict[str, str]:
-        """Allocated -> Available, by any one of the entry's subnets.
-        Idempotent: an Available entry is a 200 no-op."""
-        entry = await Layer2Service._get_or_404(segment)
-        if entry.get("status") != STATUS_ALLOCATED:
-            return {"message": "Layer 2 entry already released"}
-        await DatabaseUtils.release_layer2_entry(entry["_id"])
-        logger.info(
-            f"Released layer 2 entry on {entry['storage_name']} holding {segment} "
-            f"(was {entry.get('cluster_name')})"
-        )
-        return {"message": "Layer 2 entry released successfully"}
+    @log_operation_timing("release_layer2", threshold_ms=2000)
+    async def release(storage_name: str, cluster_name: str) -> Dict[str, str]:
+        """Detach a cluster from an array; its subnets become free again.
+        Idempotent: a cluster that isn't attached is a 200 no-op."""
+        array = await Layer2Service._get_or_404(storage_name)
+        if not await DatabaseUtils.detach_layer2_cluster(array["storage_name"], cluster_name.strip()):
+            return {"message": f"Cluster {cluster_name} is not attached to '{array['storage_name']}'"}
+        logger.info(f"Detached {cluster_name} from {array['storage_name']}")
+        return {"message": f"Cluster {cluster_name} released from '{array['storage_name']}'"}

@@ -6,7 +6,7 @@ from ..models.schemas import (
     SegmentAllocationRequest, SegmentAllocationResponse,
     SegmentRelease, Segment,
     SegmentDhcpUpdate, SegmentClustersUpdate,
-    Layer2Entry, Layer2AllocationRequest, Layer2AllocationResponse, Layer2Release,
+    Layer2Array, Layer2AllocationRequest, Layer2AllocationResponse, Layer2Release,
 )
 from ..services.allocation_service import AllocationService
 from ..services.segment_service import SegmentService
@@ -148,54 +148,58 @@ async def release_segment(
 
 # Layer 2 Routes
 #
-# A layer 2 entry is one set of VLAN/subnet pairs on a storage system, stored
-# in its own collection. A storage system serves many clusters, so
-# storage_name is NOT a key: an entry is identified by any one of its subnets
-# (each unique across layer 2) — a query parameter for GET/DELETE, a body
-# field for writes, exactly like single layer 3 segments. It is a different
-# resource from a segment, so it gets its own collection prefix instead of
-# nesting under /segments.
+# A layer 2 entry is one STORAGE ARRAY (keyed by storage_name, unique) with its
+# vendor's networks — PowerFlex: four VLAN -> /16 pairs — and the clusters
+# attached to it, each holding one /24 carved out of every network on the same
+# VLANs. It is a different resource from a segment, with its own key, so it
+# gets its own collection prefix instead of nesting under /segments.
 
 @router.get("/layer2-segments")
-async def get_layer2_segments(
+async def get_layer2_arrays(
     site: Optional[str] = None,
     status: Optional[str] = None,
     vendor: Optional[str] = None,
     owner: Optional[str] = None,
     storage_name: Optional[str] = None,
+    cluster_name: Optional[str] = None,
 ):
-    """List layer 2 entries (status: Available | Allocated; owner only matches Allocated entries)."""
-    return await Layer2Service.get_entries(site, status, vendor, owner, storage_name)
+    """List storage arrays with their attached clusters.
 
-@router.get("/layer2-segments/by-segment")
-async def get_layer2_segment(segment: str):
-    """Get the layer 2 entry holding a subnet (any one of its subnets, e.g. ?segment=192.10.200.0/24)."""
-    return await Layer2Service.get_entry(segment)
+    status: Allocated (has clusters) | Available (none). owner / cluster_name
+    return the arrays that have such a cluster attached.
+    """
+    return await Layer2Service.get_arrays(site, status, vendor, owner, storage_name, cluster_name)
+
+@router.get("/layer2-segments/by-storage-name")
+async def get_layer2_array(storage_name: str):
+    """Get one storage array, with its attached clusters."""
+    return await Layer2Service.get_array(storage_name)
 
 @router.post("/layer2-segments")
-async def create_layer2_segment(entry: Layer2Entry):
-    """Create a layer 2 entry. It starts Available; the vendor decides how many segments it needs."""
-    return await Layer2Service.create_entry(entry)
+async def create_layer2_array(array: Layer2Array):
+    """Create a storage array from its networks (PowerFlex: exactly four VLAN -> /16 pairs). No clusters yet."""
+    return await Layer2Service.create_array(array)
 
 @router.delete("/layer2-segments")
-async def delete_layer2_segment(segment: str):
-    """Delete the Available layer 2 entry holding this subnet (an Allocated one must be released first)."""
-    return await Layer2Service.delete_entry(segment)
+async def delete_layer2_array(storage_name: str):
+    """Delete a storage array. Refused while any cluster is attached."""
+    return await Layer2Service.delete_array(storage_name)
 
 @router.post("/layer2-segments/allocate", response_model=Layer2AllocationResponse)
-async def allocate_layer2_segment(request: Layer2AllocationRequest):
-    """Allocate any Available entry on `storage_name` (of `vendor`, at `site`) to a cluster, for an owner.
+async def allocate_layer2(request: Layer2AllocationRequest):
+    """Attach a cluster to a storage array.
 
-    Idempotent per (cluster_name, site, storage_name): a cluster may connect to
-    many storage systems, through one entry each. 409 if it already holds one
-    on that storage for a different owner.
+    Carves one subnet out of each of the array's networks (PowerFlex: a /24 out
+    of each /16, at the same offset in all four), on the array's VLANs.
+    Idempotent per (storage_name, cluster_name); 409 if the cluster is already
+    attached for a different owner, 503 if the array is full.
     """
     return await Layer2Service.allocate(request)
 
 @router.post("/layer2-segments/release")
-async def release_layer2_segment(request: Layer2Release):
-    """Release a layer 2 entry by any one of its subnets (Allocated -> Available; clears cluster and owner). Idempotent."""
-    return await Layer2Service.release(request.segment)
+async def release_layer2(request: Layer2Release):
+    """Detach a cluster from a storage array; its subnets become free again. Idempotent."""
+    return await Layer2Service.release(request.storage_name, request.cluster_name)
 
 # Statistics and Configuration Routes
 @router.get("/sites")

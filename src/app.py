@@ -5,7 +5,7 @@ from fastapi.responses import HTMLResponse, Response, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
-from .config.settings import setup_logging, SITES, validate_site_networks
+from .config.settings import setup_logging, SITES, validate_site_networks, APP_VERSION
 from .api.routes import router
 from .database import init_storage, close_storage
 from .auth.auth import is_authenticated
@@ -35,7 +35,7 @@ async def lifespan(app: FastAPI):
     await close_storage()
 
 # FastAPI app - used by uvicorn server
-app = FastAPI(title="Segments Manager API", lifespan=lifespan)
+app = FastAPI(title="Segments Manager API", version=APP_VERSION, lifespan=lifespan)
 
 # Custom StaticFiles class with caching headers
 class CachedStaticFiles(StaticFiles):
@@ -88,6 +88,19 @@ async def enforce_api_auth(request: Request, call_next):
             headers={"WWW-Authenticate": "Bearer"},
         )
     return await call_next(request)
+
+
+# The schema changes with every deploy that changes the API, so never let a
+# browser or proxy serve a stale one (Swagger UI fetches /openapi.json).
+_NO_CACHE_PATHS = frozenset({"/openapi.json", "/docs", "/redoc"})
+
+
+@app.middleware("http")
+async def no_cache_api_schema(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path in _NO_CACHE_PATHS:
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 # CORS middleware — added last so it stays the outermost layer and applies its
