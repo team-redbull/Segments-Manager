@@ -824,12 +824,11 @@ async function loadSegments(showSkeleton = false, fresh = false) {
 // The API serves one entry per STORAGE ARRAY, with its networks (VLAN -> /16)
 // and the clusters attached to it (each with its own VLAN -> /24 pairs). The
 // table shows one standalone row per (array, cluster) — an array with no
-// clusters is one Available row — and nothing is merged across rows. The
+// clusters has no rows — and nothing is merged across rows. The
 // array's own networks are not shown. Pair lists render as one aligned
 // VLAN -> subnet grid, sized for the widest case so every grid in the table
 // lines up. Nothing here assumes 4.
-const L2_COLSPAN = 7;
-let l2Status = "";
+const L2_COLSPAN = 6;
 let l2Owner = "";
 let l2Site = "";
 let l2SearchQuery = "";
@@ -837,7 +836,7 @@ let l2SearchQuery = "";
 const LAYER2_TABLE = createTableContext({
     rootId: "viewLayer2",
     storageKey: "sm-l2-hidden-columns",
-    columns: ["vendor", "site", "cluster", "segments", "storage", "owner", "status"],
+    columns: ["vendor", "site", "cluster", "segments", "storage", "owner"],
     labels: {
         vendor: "Vendor",
         site: "Site",
@@ -845,7 +844,6 @@ const LAYER2_TABLE = createTableContext({
         segments: "Segments (VLAN)",
         storage: "Storage Name",
         owner: "Owner",
-        status: "Status",
     },
     valueOf(row, col) {
         switch (col) {
@@ -854,15 +852,13 @@ const LAYER2_TABLE = createTableContext({
             case "site":
                 return row.array.site;
             case "cluster":
-                return row.cluster ? row.cluster.cluster_name : "";
+                return row.cluster.cluster_name;
             case "segments": // filter by VLAN: a row matches if it carries any selected VLAN
-                return (row.cluster ? row.cluster.segments : []).map((p) => p.vlan_id);
+                return (row.cluster.segments || []).map((p) => p.vlan_id);
             case "storage":
                 return row.array.storage_name;
             case "owner":
-                return row.cluster ? row.cluster.owner : "";
-            case "status":
-                return l2RowStatus(row);
+                return row.cluster.owner || "";
             default:
                 return "";
         }
@@ -870,16 +866,8 @@ const LAYER2_TABLE = createTableContext({
     reload: () => loadLayer2(true),
 });
 
-function l2RowStatus(row) {
-    return row.cluster ? "Allocated" : "Available";
-}
-
 function l2Rows(arrays) {
-    return arrays.flatMap((array) =>
-        array.clusters && array.clusters.length
-            ? array.clusters.map((cluster) => ({ array, cluster }))
-            : [{ array, cluster: null }]
-    );
+    return arrays.flatMap((array) => (array.clusters || []).map((cluster) => ({ array, cluster })));
 }
 
 function l2SearchMatches(row, needle) {
@@ -906,7 +894,6 @@ function l2RowSkeleton() {
         cell("segments", "200px") +
         cell("storage", "110px") +
         cell("owner", "60px") +
-        cell("status", "80px") +
         "</tr>"
     );
 }
@@ -946,13 +933,11 @@ async function loadLayer2(showSkeleton = false) {
         const qs = l2Site ? "?" + new URLSearchParams({ site: l2Site }).toString() : "";
         const arrays = await fetchAPI("/layer2-segments" + qs);
 
-        // Toolbar filters apply to ROWS: a row is one attached cluster, or an
-        // array with none (Available).
+        // Toolbar filters apply to ROWS: a row is one attached cluster.
         const needle = l2SearchQuery.trim().toLowerCase();
         let rows = l2Rows(arrays).filter(
             (r) =>
-                (!l2Status || l2RowStatus(r) === l2Status) &&
-                (!l2Owner || (r.cluster && r.cluster.owner === l2Owner)) &&
+                (!l2Owner || r.cluster.owner === l2Owner) &&
                 (!needle || l2SearchMatches(r, needle))
         );
         LAYER2_TABLE.baseRows = rows;
@@ -962,13 +947,13 @@ async function loadLayer2(showSkeleton = false) {
         updateLayer2Count(rows.length);
 
         if (rows.length === 0) {
-            const filtering = needle || l2Status || l2Owner || l2Site || columnFiltered;
+            const filtering = needle || l2Owner || l2Site || columnFiltered;
             container.innerHTML = emptyState(
                 ICONS.inbox,
-                filtering ? "No matches found" : "No storage arrays",
+                filtering ? "No matches found" : "No clusters attached",
                 filtering
                     ? "Try a different search term or filter, or clear the current filters."
-                    : "Storage arrays created through the API appear here.",
+                    : "Clusters attached to storage arrays through the API appear here.",
                 L2_COLSPAN
             );
             return true;
@@ -978,22 +963,18 @@ async function loadLayer2(showSkeleton = false) {
         // vendor, site and storage name — no grouping across rows.
         container.innerHTML = rows
             .map((r) => {
-                const status = l2RowStatus(r);
                 return `
                 <tr>
                     <td data-col="vendor"><span class="badge-soft">${escapeHTML(r.array.vendor)}</span></td>
                     <td data-col="site"><span class="site-chip">${escapeHTML(r.array.site)}</span></td>
-                    <td data-col="cluster">${
-                        r.cluster ? escapeHTML(r.cluster.cluster_name) : '<span class="cell-muted">—</span>'
-                    }</td>
-                    <td data-col="segments" class="col-l2">${renderLayer2Pairs(r.cluster ? r.cluster.segments : [])}</td>
+                    <td data-col="cluster">${escapeHTML(r.cluster.cluster_name)}</td>
+                    <td data-col="segments" class="col-l2">${renderLayer2Pairs(r.cluster.segments)}</td>
                     <td data-col="storage" class="storage-name">${escapeHTML(r.array.storage_name)}</td>
                     <td data-col="owner">${
-                        r.cluster && r.cluster.owner
+                        r.cluster.owner
                             ? `<span class="badge-type ${ownerClass(r.cluster.owner)}">${escapeHTML(r.cluster.owner)}</span>`
                             : '<span class="cell-muted">—</span>'
                     }</td>
-                    <td data-col="status"><span class="badge ${status.toLowerCase()}">${escapeHTML(status)}</span></td>
                 </tr>`;
             })
             .join("");
@@ -1013,8 +994,9 @@ async function loadLayer2(showSkeleton = false) {
 
 async function exportLayer2() {
     try {
-        const params = new URLSearchParams();
-        if (l2Status) params.append("status", l2Status);
+        // Allocated = cluster rows only, matching the table (arrays with no
+        // clusters are not shown).
+        const params = new URLSearchParams({ status: "Allocated" });
         if (l2Owner) params.append("owner", l2Owner);
         if (l2Site) params.append("site", l2Site);
         const qs = params.toString();
@@ -1048,10 +1030,6 @@ function bindSegmentedFilter(id, onChange) {
 
 function initLayer2View() {
     bindTableTools(LAYER2_TABLE, { pickerId: "l2ColumnsPicker", buttonId: "l2ColumnsBtn", popoverId: "l2ColumnsPopover" });
-    bindSegmentedFilter("l2StatusTabs", (v) => {
-        l2Status = v;
-        loadLayer2(true);
-    });
     bindSegmentedFilter("l2OwnerTabs", (v) => {
         l2Owner = v;
         loadLayer2(true);

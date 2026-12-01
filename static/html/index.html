@@ -148,12 +148,6 @@
                     </button>
                 </div>
 
-                <div class="segmented" id="l2StatusTabs" role="tablist" aria-label="Filter by status">
-                    <button type="button" class="segmented__tab active" role="tab" aria-selected="true" data-value="">All</button>
-                    <button type="button" class="segmented__tab" role="tab" aria-selected="false" data-value="Available">Available</button>
-                    <button type="button" class="segmented__tab" role="tab" aria-selected="false" data-value="Allocated">Allocated</button>
-                </div>
-
                 <div class="segmented" id="l2OwnerTabs" role="tablist" aria-label="Filter by owner (allocated entries only)">
                     <button type="button" class="segmented__tab active" role="tab" aria-selected="true" data-value="">Any owner</button>
                     <button type="button" class="segmented__tab" role="tab" aria-selected="false" data-value="OCP">OCP</button>
@@ -179,7 +173,6 @@
                         <label class="columns-popover__item"><input type="checkbox" data-col="segments" checked> Segments</label>
                         <label class="columns-popover__item"><input type="checkbox" data-col="storage" checked> Storage Name</label>
                         <label class="columns-popover__item"><input type="checkbox" data-col="owner" checked> Owner</label>
-                        <label class="columns-popover__item"><input type="checkbox" data-col="status" checked> Status</label>
                     </div>
                 </div>
             </div>
@@ -194,7 +187,6 @@
                             <th scope="col" data-col="segments"><span class="th-inner">Segments<span class="th-sub">VLAN → subnet</span><button type="button" class="col-filter-btn" data-filter-col="segments" aria-haspopup="dialog" aria-expanded="false" aria-label="Filter Segments" title="Filter Segments"><svg viewBox="0 0 24 24" class="icon"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg></button></span></th>
                             <th scope="col" data-col="storage"><span class="th-inner">Storage Name<button type="button" class="col-filter-btn" data-filter-col="storage" aria-haspopup="dialog" aria-expanded="false" aria-label="Filter Storage Name" title="Filter Storage Name"><svg viewBox="0 0 24 24" class="icon"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg></button></span></th>
                             <th scope="col" data-col="owner"><span class="th-inner">Owner<button type="button" class="col-filter-btn" data-filter-col="owner" aria-haspopup="dialog" aria-expanded="false" aria-label="Filter Owner" title="Filter Owner"><svg viewBox="0 0 24 24" class="icon"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg></button></span></th>
-                            <th scope="col" data-col="status"><span class="th-inner">Status<button type="button" class="col-filter-btn" data-filter-col="status" aria-haspopup="dialog" aria-expanded="false" aria-label="Filter Status" title="Filter Status"><svg viewBox="0 0 24 24" class="icon"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg></button></span></th>
                         </tr>
                     </thead>
                     <tbody id="l2List"></tbody>

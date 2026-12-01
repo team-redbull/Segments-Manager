@@ -39,6 +39,7 @@ class Validators:
 
     # Layer 2 validation methods
     validate_storage_name = staticmethod(Layer2Validators.validate_storage_name)
+    validate_layer2_owner = staticmethod(Layer2Validators.validate_owner)
     validate_layer2_array_networks = staticmethod(Layer2Validators.validate_array_networks)
 
 

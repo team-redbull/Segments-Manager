@@ -221,10 +221,6 @@ class SegmentRelease(BaseModel):
 # profile describing its networks (and vice versa).
 Layer2Vendor = Literal[tuple(LAYER2_VENDOR_PROFILES)]  # type: ignore[valid-type]
 
-# Who a cluster's segments are allocated for. Exact casing — callers send these.
-Layer2Owner = Literal["OCP", "Redbull"]
-
-
 class Layer2SegmentPair(BaseModel):
     """One VLAN and the subnet carried on it. Kept as a pair so the two can
     never drift apart (separate lists of VLANs and subnets would be matched by
@@ -284,7 +280,12 @@ class Layer2AllocationRequest(BaseModel):
     site: str = Field(..., description="The array's site", examples=["site1"])
     vendor: Layer2Vendor = Field(..., description="The array's vendor", examples=["PowerFlex"])
     storage_name: str = Field(..., description="Storage array to attach the cluster to", examples=["pflex-s1-01"])
-    owner: Layer2Owner = Field(..., description="Who the cluster's segments are allocated for", examples=["OCP"])
+    owner: str = Field(
+        ...,
+        description="Who the cluster's segments are allocated for — any name (letters, numbers, "
+                    "hyphens, underscores, dots); matched exactly, case included",
+        examples=["OCP"],
+    )
 
     model_config = {
         "extra": "forbid",
@@ -302,7 +303,7 @@ class Layer2AllocationResponse(BaseModel):
     site: str
     storage_name: str
     cluster_name: str
-    owner: Layer2Owner
+    owner: str
     allocated_at: datetime
     segments: List[Layer2SegmentPair]
 

@@ -269,6 +269,26 @@ class TestAttach:
         assert _allocate(cluster, storage, owner="Redbull").status_code == 409
         assert len(_get(storage).json()["clusters"]) == 1
 
+    def test_any_owner_is_accepted_and_matched_exactly(self, array_factory):
+        storage = _storage()
+        assert array_factory(storage_name=storage).status_code == 200
+        cluster = _cluster()
+        r = _allocate(cluster, storage, owner="Storage-Team_2")
+        assert r.status_code == 200, r.text
+        assert r.json()["owner"] == "Storage-Team_2"
+        # exact match, case included: a different casing is a different owner
+        assert _allocate(cluster, storage, owner="storage-team_2").status_code == 409
+        listed = requests.get(L2, params={"owner": "Storage-Team_2"}, timeout=TIMEOUT).json()
+        assert storage in {a["storage_name"] for a in listed}
+
+    @pytest.mark.parametrize("owner", ["", "   ", "has space", "bad/char", "x" * 101])
+    def test_bad_owner_400(self, array_factory, owner):
+        storage = _storage()
+        assert array_factory(storage_name=storage).status_code == 200
+        r = _allocate(_cluster(), storage, owner=owner)
+        assert r.status_code == 400, r.text
+        assert _get(storage).json()["clusters"] == []
+
     def test_one_array_per_vendor_per_cluster(self, array_factory):
         s1, s2 = _storage(), _storage()
         assert array_factory(storage_name=s1).status_code == 200
@@ -340,7 +360,6 @@ class TestAttach:
         assert _release("no-such-array", "c").status_code == 404
 
     @pytest.mark.parametrize("body", [
-        {"cluster_name": "c", "site": "site1", "vendor": "PowerFlex", "storage_name": "s", "owner": "ocp"},
         {"cluster_name": "c", "site": "site1", "vendor": "PowerFlex", "owner": "OCP"},
         {"cluster_name": "c", "site": "site1", "storage_name": "s", "owner": "OCP"},
         {"cluster_name": "c", "site": "site1", "vendor": "PowerFlex", "storage_name": "s"},

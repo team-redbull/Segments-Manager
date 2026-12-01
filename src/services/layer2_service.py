@@ -255,6 +255,8 @@ class Layer2Service:
         cluster_name = request.cluster_name.strip()
         Validators.validate_cluster_name(cluster_name)
         Validators.validate_storage_name(request.storage_name.strip())
+        owner = request.owner.strip()
+        Validators.validate_layer2_owner(owner)
 
         for attempt in range(_ATTACH_ATTEMPTS):
             if attempt:
@@ -269,11 +271,11 @@ class Layer2Service:
 
             attached = Layer2Service._attached(array, cluster_name)
             if attached:
-                if attached.get("owner") != request.owner:
+                if attached.get("owner") != owner:
                     raise HTTPException(
                         status_code=409,
                         detail=f"Cluster {cluster_name} is already attached to '{array['storage_name']}' "
-                               f"for owner {attached.get('owner')}, not {request.owner}",
+                               f"for owner {attached.get('owner')}, not {owner}",
                     )
                 return Layer2Service._response(array, attached)
 
@@ -288,7 +290,7 @@ class Layer2Service:
                 )
             cluster = {
                 "cluster_name": cluster_name,
-                "owner": request.owner,
+                "owner": owner,
                 "allocated_at": get_current_utc(),
                 "segments": segments,
             }
@@ -301,7 +303,7 @@ class Layer2Service:
                 raise HTTPException(status_code=409, detail="Concurrent allocation conflict; retry")
             if attached_now:
                 logger.info(
-                    f"Attached {cluster_name} ({request.owner}) to {array['storage_name']}: "
+                    f"Attached {cluster_name} ({owner}) to {array['storage_name']}: "
                     f"{[s['segment'] for s in segments]}"
                 )
                 return Layer2Service._response(array, cluster)

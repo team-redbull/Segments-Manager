@@ -15,7 +15,7 @@ attached to it:
         "clusters": [                  # attached clusters (allocation state)
             {
                 "cluster_name": str,
-                "owner":        "OCP" | "Redbull",
+                "owner":        str,           # free-form (e.g. "OCP"), exact match
                 "allocated_at": datetime,
                 "segments":     [{"vlan_id": int, "segment": str}, ...],
                                        # one subnet carved out of each network,

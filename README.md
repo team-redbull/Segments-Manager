@@ -140,7 +140,7 @@ API_TOKEN=change-me-to-a-long-random-secret   # REQUIRED — the only credential
 | GET  | `/api/layer2-segments/by-storage-name?storage_name=` | Get one storage array |
 | POST | `/api/layer2-segments` | Create a storage array `{vendor, site, storage_name, networks: [{vlan_id, segment}]}` — PowerFlex: exactly four VLAN → /16 networks *(auth)* |
 | DELETE | `/api/layer2-segments?storage_name=` | Delete a storage array with no clusters attached *(auth)* |
-| POST | `/api/layer2-segments/allocate` | Attach a cluster `{cluster_name, site, vendor, storage_name, owner}` — carves a /24 out of each of the array's /16s, on the same VLANs; idempotent per (array, cluster); a cluster is on one array per vendor (409 otherwise), 409 on a different owner, 503 when full *(auth)* |
+| POST | `/api/layer2-segments/allocate` | Attach a cluster `{cluster_name, site, vendor, storage_name, owner}` — carves a /24 out of each of the array's /16s, on the same VLANs; idempotent per (array, cluster); a cluster is on one array per vendor (409 otherwise), 409 on a different owner (owner is any name, matched exactly), 503 when full *(auth)* |
 | POST | `/api/layer2-segments/release` | Detach a cluster `{storage_name, cluster_name}`; its /24s become free (idempotent) *(auth)* |
 | GET  | `/api/export/layer2-segments/csv` | Export layer 2, one row per array × cluster × VLAN |
 
