@@ -8,7 +8,9 @@ layer 3 segments, and validated only against each other.
 - Many clusters attach to one array; each gets one /24 carved out of each of
   the array's networks, on the same VLANs. The allocator picks the lowest
   offset free in every network, so a cluster's four subnets line up
-  (10.1.N.0/24, 10.2.N.0/24, ...).
+  (10.1.N.0/24, 10.2.N.0/24, ...). The first and last /24 of a network
+  (10.1.0.0/24 and 10.1.255.0/24, which hold its network and broadcast
+  addresses) are never handed out: N runs 1..254.
 - A cluster attaches to at most ONE array per vendor (it may have arrays of
   other vendors). Enforced by a unique index, so concurrent attaches of one
   cluster to two arrays of a vendor can't both succeed.
@@ -45,28 +47,17 @@ _ATTACH_ATTEMPTS = 30
 _ATTACH_BACKOFF_S = 0.01
 
 
-def _slots(vendor: str) -> int:
+def _slots(vendor: str) -> range:
+    """The allocatable offsets of a vendor's network. The first and last
+    /cluster_prefix (e.g. 10.1.0.0/24 and 10.1.255.0/24, holding the network's
+    network and broadcast addresses) are never allocated: for a /16 split into
+    /24s that is offsets 1..254."""
     profile = LAYER2_VENDOR_PROFILES[vendor]
-    return 2 ** (profile["cluster_prefix"] - profile["network_prefix"])
+    return range(1, 2 ** (profile["cluster_prefix"] - profile["network_prefix"]) - 1)
 
 
-def _with_derived(array: Dict[str, Any]) -> Dict[str, Any]:
-    """Add the read-only fields the API serves: status (Allocated while any
-    cluster is attached), and the array's cluster capacity."""
-    clusters = array.get("clusters") or []
-    capacity = _slots(array["vendor"]) if array.get("vendor") in LAYER2_VENDOR_PROFILES else 0
-    return {
-        **array,
-        "status": STATUS_ALLOCATED if clusters else STATUS_AVAILABLE,
-        "capacity": capacity,
-        "free": max(capacity - len(clusters), 0),
-    }
-
-
-def _carve(array: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
-    """The subnets for the next cluster: the lowest offset free in EVERY
-    network, one /cluster_prefix per network on that network's VLAN.
-    None when the array is full."""
+def _used_offsets(array: Dict[str, Any]) -> set:
+    """Every offset taken by an attached cluster, in any of the array's networks."""
     profile = LAYER2_VENDOR_PROFILES[array["vendor"]]
     shift = 32 - profile["cluster_prefix"]
     networks = [ipaddress.ip_network(n["segment"]) for n in array["networks"]]
@@ -81,8 +72,39 @@ def _carve(array: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
                     width = max(1, 2 ** (profile["cluster_prefix"] - sub.prefixlen))
                     used.update(range(first, first + width))
                     break
+    return used
 
-    for offset in range(_slots(array["vendor"])):
+
+def _with_derived(array: Dict[str, Any]) -> Dict[str, Any]:
+    """Add the read-only fields the API serves: status (Allocated while any
+    cluster is attached), and the array's cluster capacity."""
+    clusters = array.get("clusters") or []
+    if array.get("vendor") in LAYER2_VENDOR_PROFILES:
+        slots = _slots(array["vendor"])
+        capacity = len(slots)
+        # count taken slots, not clusters: a cluster attached at the first or
+        # last offset (before they were excluded) does not use one up
+        free = len(set(slots) - _used_offsets(array))
+    else:
+        capacity = free = 0
+    return {
+        **array,
+        "status": STATUS_ALLOCATED if clusters else STATUS_AVAILABLE,
+        "capacity": capacity,
+        "free": free,
+    }
+
+
+def _carve(array: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    """The subnets for the next cluster: the lowest offset free in EVERY
+    network, one /cluster_prefix per network on that network's VLAN.
+    None when the array is full."""
+    profile = LAYER2_VENDOR_PROFILES[array["vendor"]]
+    shift = 32 - profile["cluster_prefix"]
+    networks = [ipaddress.ip_network(n["segment"]) for n in array["networks"]]
+    used = _used_offsets(array)
+
+    for offset in _slots(array["vendor"]):
         if offset not in used:
             return [
                 {
@@ -286,7 +308,7 @@ class Layer2Service:
                 raise HTTPException(
                     status_code=503,
                     detail=f"Storage array '{array['storage_name']}' is full "
-                           f"({_slots(array['vendor'])} clusters attached)",
+                           f"(all {len(_slots(array['vendor']))} cluster slots taken)",
                 )
             cluster = {
                 "cluster_name": cluster_name,

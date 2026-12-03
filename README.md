@@ -232,10 +232,10 @@ network, on the same VLANs:
       "owner": "OCP",
       "allocated_at": "2026-11-30T18:00:00Z",
       "segments": [
-        {"vlan_id": 7,   "segment": "10.1.0.0/24"},
-        {"vlan_id": 42,  "segment": "10.2.0.0/24"},
-        {"vlan_id": 108, "segment": "10.3.0.0/24"},
-        {"vlan_id": 215, "segment": "10.4.0.0/24"}
+        {"vlan_id": 7,   "segment": "10.1.1.0/24"},
+        {"vlan_id": 42,  "segment": "10.2.1.0/24"},
+        {"vlan_id": 108, "segment": "10.3.1.0/24"},
+        {"vlan_id": 215, "segment": "10.4.1.0/24"}
       ]
     }
   ]
@@ -244,7 +244,8 @@ network, on the same VLANs:
 
 Array VLANs are unique per site and array networks never overlap; both are validated only against
 other arrays (not the `segments` collection), with no site-pool rule. The API also serves `status`
-(Allocated while any cluster is attached), `capacity` and `free`.
+(Allocated while any cluster is attached), `capacity` and `free`. The first and last /24 of each
+network (`10.1.0.0/24`, `10.1.255.0/24`) are never allocated, so a PowerFlex array holds 254 clusters.
 
 ---
 

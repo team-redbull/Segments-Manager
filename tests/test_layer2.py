@@ -122,7 +122,7 @@ class TestArrayCreate:
         assert a["networks"] == nets  # order and pairing preserved
         assert a["clusters"] == []
         assert a["status"] == "Available"
-        assert a["capacity"] == 256 and a["free"] == 256
+        assert a["capacity"] == 254 and a["free"] == 253
 
         listed = requests.get(L2, params={"storage_name": storage}, timeout=TIMEOUT).json()
         assert [x["storage_name"] for x in listed] == [storage]
@@ -242,10 +242,10 @@ class TestAttach:
         assert data["storage_name"] == storage and data["vendor"] == "PowerFlex" and data["allocated_at"]
         assert [p["vlan_id"] for p in data["segments"]] == [n["vlan_id"] for n in nets]
         assert [ipaddress.ip_network(p["segment"]).prefixlen for p in data["segments"]] == [24] * 4
-        assert [_offset(p["segment"], n["segment"]) for p, n in zip(data["segments"], nets)] == [0, 0, 0, 0]
+        assert [_offset(p["segment"], n["segment"]) for p, n in zip(data["segments"], nets)] == [1, 1, 1, 1]  # offset 0 (x.x.0.0/24) is never allocated
 
         a = _get(storage).json()
-        assert a["status"] == "Allocated" and a["free"] == 255
+        assert a["status"] == "Allocated" and a["free"] == 253
         assert a["clusters"][0]["segments"] == data["segments"]
 
     def test_many_clusters_share_an_array_vlans_repeat(self, array_factory):
@@ -256,7 +256,7 @@ class TestAttach:
         for i, data in enumerate(results):
             # same VLANs for every cluster, a different /24 each, aligned across networks
             assert [p["vlan_id"] for p in data["segments"]] == [n["vlan_id"] for n in nets]
-            assert {_offset(p["segment"], n["segment"]) for p, n in zip(data["segments"], nets)} == {i}
+            assert {_offset(p["segment"], n["segment"]) for p, n in zip(data["segments"], nets)} == {i + 1}
         assert len(_get(storage).json()["clusters"]) == 3
 
     def test_attach_is_idempotent_and_owner_conflict_is_409(self, array_factory):
@@ -339,7 +339,7 @@ class TestAttach:
         storage = _storage()
         assert array_factory(storage_name=storage).status_code == 200
         session = requests.Session()
-        for i in range(256):
+        for i in range(254):
             r = session.post(
                 f"{L2}/allocate",
                 json={"cluster_name": f"it-fill-{i}", "site": "site1", "vendor": "PowerFlex",
