@@ -15,7 +15,6 @@ attached to it:
         "clusters": [                  # attached clusters (allocation state)
             {
                 "cluster_name": str,
-                "owner":        str,           # free-form (e.g. "OCP"), exact match
                 "allocated_at": datetime,
                 "segments":     [{"vlan_id": int, "segment": str}, ...],
                                        # one subnet carved out of each network,
@@ -142,6 +141,13 @@ async def _drop_index_if_present(col, name: str) -> None:
 async def ensure_layer2_indexes() -> None:
     """Drop superseded indexes and create the array indexes (idempotent)."""
     col = get_layer2_collection()
+    # Clusters used to carry an `owner`; it was dropped from the API, so
+    # unset it from stored clusters rather than keep serving it on GET.
+    result = await col.update_many(
+        {"clusters.owner": {"$exists": True}}, {"$unset": {"clusters.$[].owner": ""}},
+    )
+    if result.modified_count:
+        logger.info(f"Removed the retired `owner` from clusters of {result.modified_count} layer 2 array(s)")
     # An earlier model's unique index on {site, segments.vlan_id} would see
     # every array as (site, null) and refuse a second array at a site.
     for name in _SUPERSEDED_INDEXES:

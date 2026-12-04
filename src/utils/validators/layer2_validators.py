@@ -41,24 +41,6 @@ class Layer2Validators:
             )
 
     @staticmethod
-    def validate_owner(owner: str) -> None:
-        """Owner is free-form — any team name — but it is stored, filtered on
-        and shown as a badge, so it gets the same shape rules as a cluster name.
-        Matched exactly (case included): "ocp" and "OCP" are different owners."""
-        if not owner or not owner.strip():
-            raise HTTPException(status_code=400, detail="Owner cannot be empty or contain only whitespace")
-        if len(owner) > FieldLengths.CLUSTER_NAME_MAX:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Owner too long (max {FieldLengths.CLUSTER_NAME_MAX} characters, got {len(owner)})",
-            )
-        if not re.match(r'^[a-zA-Z0-9_\-\.]+$', owner):
-            raise HTTPException(
-                status_code=400,
-                detail="Owner can only contain letters, numbers, hyphens, underscores, and dots",
-            )
-
-    @staticmethod
     def validate_array_networks(
         vendor: str, site: str, networks: List[Dict[str, Any]], existing_arrays: List[Dict[str, Any]]
     ) -> None:

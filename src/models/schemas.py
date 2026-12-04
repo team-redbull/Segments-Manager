@@ -271,8 +271,7 @@ class Layer2AllocationRequest(BaseModel):
     The cluster gets one subnet carved out of each of the array's networks (the
     lowest free one, at the same offset in every network), on the array's
     VLANs. Idempotent per (storage_name, cluster_name): attaching an attached
-    cluster returns its existing segments — or 409 if it was attached for a
-    different owner. A cluster can be on only ONE array per vendor: 409 if it
+    cluster returns its existing segments. A cluster can be on only ONE array per vendor: 409 if it
     is attached to another array of this vendor. `site` and `vendor` must match
     the array's.
     """
@@ -280,19 +279,13 @@ class Layer2AllocationRequest(BaseModel):
     site: str = Field(..., description="The array's site", examples=["site1"])
     vendor: Layer2Vendor = Field(..., description="The array's vendor", examples=["PowerFlex"])
     storage_name: str = Field(..., description="Storage array to attach the cluster to", examples=["pflex-s1-01"])
-    owner: str = Field(
-        ...,
-        description="Who the cluster's segments are allocated for — any name (letters, numbers, "
-                    "hyphens, underscores, dots); matched exactly, case included",
-        examples=["OCP"],
-    )
 
     model_config = {
         "extra": "forbid",
         "json_schema_extra": {
             "examples": [
                 {"cluster_name": "ocp4-prod-a", "site": "site1", "vendor": "PowerFlex",
-                 "storage_name": "pflex-s1-01", "owner": "OCP"}
+                 "storage_name": "pflex-s1-01"}
             ]
         },
     }
@@ -303,7 +296,6 @@ class Layer2AllocationResponse(BaseModel):
     site: str
     storage_name: str
     cluster_name: str
-    owner: str
     allocated_at: datetime
     segments: List[Layer2SegmentPair]
 

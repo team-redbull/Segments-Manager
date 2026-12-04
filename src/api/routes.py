@@ -159,16 +159,15 @@ async def get_layer2_arrays(
     site: Optional[str] = None,
     status: Optional[str] = None,
     vendor: Optional[str] = None,
-    owner: Optional[str] = None,
     storage_name: Optional[str] = None,
     cluster_name: Optional[str] = None,
 ):
     """List storage arrays with their attached clusters.
 
-    status: Allocated (has clusters) | Available (none). owner / cluster_name
-    return the arrays that have such a cluster attached.
+    status: Allocated (has clusters) | Available (none). cluster_name returns
+    the arrays that have that cluster attached.
     """
-    return await Layer2Service.get_arrays(site, status, vendor, owner, storage_name, cluster_name)
+    return await Layer2Service.get_arrays(site, status, vendor, storage_name, cluster_name)
 
 @router.get("/layer2-segments/by-storage-name")
 async def get_layer2_array(storage_name: str):
@@ -191,9 +190,9 @@ async def allocate_layer2(request: Layer2AllocationRequest):
 
     Carves one subnet out of each of the array's networks (PowerFlex: a /24 out
     of each /16, at the same offset in all four), on the array's VLANs.
-    Idempotent per (storage_name, cluster_name); 409 if the cluster is already
-    attached for a different owner, or attached to another array of the same
-    vendor (one array per vendor per cluster); 503 if the array is full.
+    Idempotent per (storage_name, cluster_name); 409 if the cluster is attached
+    to another array of the same vendor (one array per vendor per cluster);
+    503 if the array is full.
     """
     return await Layer2Service.allocate(request)
 
@@ -239,10 +238,9 @@ async def export_segments_excel(
 async def export_layer2_csv(
     site: Optional[str] = None,
     status: Optional[str] = None,
-    owner: Optional[str] = None,
 ):
     """Export layer 2 entries as CSV, one row per VLAN/subnet pair"""
-    return await ExportService.export_layer2_csv(site=site, status=status, owner=owner)
+    return await ExportService.export_layer2_csv(site=site, status=status)
 
 @router.get("/export/stats/csv")
 async def export_stats_csv():

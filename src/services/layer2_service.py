@@ -8,9 +8,10 @@ layer 3 segments, and validated only against each other.
 - Many clusters attach to one array; each gets one /24 carved out of each of
   the array's networks, on the same VLANs. The allocator picks the lowest
   offset free in every network, so a cluster's four subnets line up
-  (10.1.N.0/24, 10.2.N.0/24, ...). The first and last /24 of a network
-  (10.1.0.0/24 and 10.1.255.0/24, which hold its network and broadcast
-  addresses) are never handed out: N runs 1..254.
+  (10.1.N.0/24, 10.2.N.0/24, ...). N runs over LAYER2_CLUSTER_OFFSETS
+  (default 2-254), so the first and last /24s of a network are never
+  handed out, minus the offsets LAYER2_EXCLUDED_SEGMENTS lists for the
+  array.
 - A cluster attaches to at most ONE array per vendor (it may have arrays of
   other vendors). Enforced by a unique index, so concurrent attaches of one
   cluster to two arrays of a vendor can't both succeed.
@@ -26,7 +27,9 @@ from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 
 from ..config.constants import LAYER2_VENDOR_PROFILES
-from ..config.settings import resolve_site
+from ..config.settings import (
+    resolve_site, LAYER2_FIRST_CLUSTER_OFFSET, LAYER2_LAST_CLUSTER_OFFSET, LAYER2_EXCLUDED_SEGMENTS,
+)
 from ..database import STATUS_AVAILABLE, STATUS_ALLOCATED
 from ..models.schemas import Layer2Array, Layer2AllocationRequest, Layer2AllocationResponse
 from ..utils.database_utils import DatabaseUtils
@@ -47,32 +50,52 @@ _ATTACH_ATTEMPTS = 30
 _ATTACH_BACKOFF_S = 0.01
 
 
-def _slots(vendor: str) -> range:
-    """The allocatable offsets of a vendor's network. The first and last
-    /cluster_prefix (e.g. 10.1.0.0/24 and 10.1.255.0/24, holding the network's
-    network and broadcast addresses) are never allocated: for a /16 split into
-    /24s that is offsets 1..254."""
-    profile = LAYER2_VENDOR_PROFILES[vendor]
-    return range(1, 2 ** (profile["cluster_prefix"] - profile["network_prefix"]) - 1)
+def _range_slots() -> range:
+    """LAYER2_CLUSTER_OFFSETS, inclusive (default 2-254 — for a /16 split into
+    /24s, 10.1.2.0/24 .. 10.1.254.0/24). Startup has checked it fits every
+    vendor's network."""
+    return range(LAYER2_FIRST_CLUSTER_OFFSET, LAYER2_LAST_CLUSTER_OFFSET + 1)
 
 
-def _used_offsets(array: Dict[str, Any]) -> set:
-    """Every offset taken by an attached cluster, in any of the array's networks."""
+def _offsets_covered(array: Dict[str, Any], subnets) -> set:
+    """Every /cluster_prefix offset that any of `subnets` overlaps, in any of
+    the array's networks. A subnet narrower than a cluster's covers the one
+    offset containing it; a wider one, every offset it spans."""
     profile = LAYER2_VENDOR_PROFILES[array["vendor"]]
     shift = 32 - profile["cluster_prefix"]
     networks = [ipaddress.ip_network(n["segment"]) for n in array["networks"]]
 
-    used = set()
-    for cluster in array.get("clusters") or []:
-        for pair in cluster.get("segments") or []:
-            sub = ipaddress.ip_network(pair["segment"], strict=False)
-            for net in networks:
-                if sub.version == net.version and sub.subnet_of(net):
-                    first = (int(sub.network_address) - int(net.network_address)) >> shift
-                    width = max(1, 2 ** (profile["cluster_prefix"] - sub.prefixlen))
-                    used.update(range(first, first + width))
-                    break
-    return used
+    covered = set()
+    for sub in subnets:
+        for net in networks:
+            if sub.version == net.version and sub.overlaps(net):
+                base = int(net.network_address)
+                lo = max(int(sub.network_address), base)
+                hi = min(int(sub.broadcast_address), int(net.broadcast_address))
+                covered.update(range((lo - base) >> shift, ((hi - base) >> shift) + 1))
+    return covered
+
+
+def _used_offsets(array: Dict[str, Any]) -> set:
+    """Every offset taken by an attached cluster."""
+    return _offsets_covered(array, [
+        ipaddress.ip_network(pair["segment"], strict=False)
+        for cluster in array.get("clusters") or []
+        for pair in cluster.get("segments") or []
+    ])
+
+
+def _excluded_offsets(array: Dict[str, Any]) -> set:
+    """The offsets LAYER2_EXCLUDED_SEGMENTS keeps out of this array — in every
+    network, since a cluster takes the same offset in all of them."""
+    return _offsets_covered(array, LAYER2_EXCLUDED_SEGMENTS.get(array["storage_name"], ()))
+
+
+def _slots(array: Dict[str, Any]) -> List[int]:
+    """The offsets this array may hand out, lowest first: the configured range
+    minus the array's exclusions."""
+    excluded = _excluded_offsets(array)
+    return [o for o in _range_slots() if o not in excluded]
 
 
 def _with_derived(array: Dict[str, Any]) -> Dict[str, Any]:
@@ -80,10 +103,11 @@ def _with_derived(array: Dict[str, Any]) -> Dict[str, Any]:
     cluster is attached), and the array's cluster capacity."""
     clusters = array.get("clusters") or []
     if array.get("vendor") in LAYER2_VENDOR_PROFILES:
-        slots = _slots(array["vendor"])
+        slots = _slots(array)
         capacity = len(slots)
-        # count taken slots, not clusters: a cluster attached at the first or
-        # last offset (before they were excluded) does not use one up
+        # count taken slots, not clusters: a cluster attached outside the
+        # allocatable offsets (before the range or exclusions were set or
+        # changed) does not use one up
         free = len(set(slots) - _used_offsets(array))
     else:
         capacity = free = 0
@@ -104,7 +128,7 @@ def _carve(array: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
     networks = [ipaddress.ip_network(n["segment"]) for n in array["networks"]]
     used = _used_offsets(array)
 
-    for offset in _slots(array["vendor"]):
+    for offset in _slots(array):
         if offset not in used:
             return [
                 {
@@ -142,7 +166,6 @@ class Layer2Service:
             site=array["site"],
             storage_name=array["storage_name"],
             cluster_name=cluster["cluster_name"],
-            owner=cluster["owner"],
             allocated_at=cluster["allocated_at"],
             segments=cluster["segments"],
         )
@@ -175,14 +198,13 @@ class Layer2Service:
         site: Optional[str] = None,
         status: Optional[str] = None,
         vendor: Optional[str] = None,
-        owner: Optional[str] = None,
         storage_name: Optional[str] = None,
         cluster_name: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """List arrays. site and status are case-insensitive like the segments
         list; the rest are exact. status: Allocated = has clusters, Available =
-        has none. owner / cluster_name match arrays with such a cluster
-        attached (the whole array is returned)."""
+        has none. cluster_name matches arrays with that cluster attached
+        (the whole array is returned)."""
         query: Dict[str, Any] = {}
         if site is not None:
             query["site"] = resolve_site(site) or site
@@ -190,8 +212,6 @@ class Layer2Service:
             query["vendor"] = vendor
         if storage_name is not None:
             query["storage_name"] = storage_name
-        if owner is not None:
-            query["clusters.owner"] = owner
         if cluster_name is not None:
             query["clusters.cluster_name"] = cluster_name
         if status is not None:
@@ -267,18 +287,16 @@ class Layer2Service:
         """Attach a cluster to an array, carving its subnets.
 
         Idempotent per (storage_name, cluster_name): an attached cluster gets
-        its existing segments back, or 409 if it was attached for another owner.
+        its existing segments back.
         """
         logger.info(
             f"Layer 2 allocation request: cluster={request.cluster_name}, site={request.site}, "
-            f"vendor={request.vendor}, storage={request.storage_name}, owner={request.owner}"
+            f"vendor={request.vendor}, storage={request.storage_name}"
         )
         site = Layer2Service._canonical_site(request.site)
         cluster_name = request.cluster_name.strip()
         Validators.validate_cluster_name(cluster_name)
         Validators.validate_storage_name(request.storage_name.strip())
-        owner = request.owner.strip()
-        Validators.validate_layer2_owner(owner)
 
         for attempt in range(_ATTACH_ATTEMPTS):
             if attempt:
@@ -293,12 +311,6 @@ class Layer2Service:
 
             attached = Layer2Service._attached(array, cluster_name)
             if attached:
-                if attached.get("owner") != owner:
-                    raise HTTPException(
-                        status_code=409,
-                        detail=f"Cluster {cluster_name} is already attached to '{array['storage_name']}' "
-                               f"for owner {attached.get('owner')}, not {owner}",
-                    )
                 return Layer2Service._response(array, attached)
 
             await Layer2Service._refuse_if_on_another_array(array, cluster_name)
@@ -308,11 +320,10 @@ class Layer2Service:
                 raise HTTPException(
                     status_code=503,
                     detail=f"Storage array '{array['storage_name']}' is full "
-                           f"(all {len(_slots(array['vendor']))} cluster slots taken)",
+                           f"(all {len(_slots(array))} cluster slots taken)",
                 )
             cluster = {
                 "cluster_name": cluster_name,
-                "owner": owner,
                 "allocated_at": get_current_utc(),
                 "segments": segments,
             }
@@ -325,7 +336,7 @@ class Layer2Service:
                 raise HTTPException(status_code=409, detail="Concurrent allocation conflict; retry")
             if attached_now:
                 logger.info(
-                    f"Attached {cluster_name} ({owner}) to {array['storage_name']}: "
+                    f"Attached {cluster_name} to {array['storage_name']}: "
                     f"{[s['segment'] for s in segments]}"
                 )
                 return Layer2Service._response(array, cluster)

@@ -97,10 +97,6 @@
     --type-upi: #e879f9;
     --type-hub: #22d3ee;
 
-    /* Layer 2 owner accents — also kept clear of the status colors. */
-    --owner-ocp: #a78bfa;
-    --owner-redbull: #22d3ee;
-
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
     --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.4);
     --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.5);
@@ -1112,9 +1108,6 @@ td.col-l2 {
     color: var(--primary-hover);
     outline: none;
 }
-
-.owner-ocp { --type-c: var(--owner-ocp); }
-.owner-redbull { --type-c: var(--owner-redbull); }
 
 /* Empty / error states */
 .state-cell {

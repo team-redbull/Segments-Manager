@@ -828,22 +828,20 @@ async function loadSegments(showSkeleton = false, fresh = false) {
 // array's own networks are not shown. Pair lists render as one aligned
 // VLAN -> subnet grid, sized for the widest case so every grid in the table
 // lines up. Nothing here assumes 4.
-const L2_COLSPAN = 6;
-let l2Owner = "";
+const L2_COLSPAN = 5;
 let l2Site = "";
 let l2SearchQuery = "";
 
 const LAYER2_TABLE = createTableContext({
     rootId: "viewLayer2",
     storageKey: "sm-l2-hidden-columns",
-    columns: ["vendor", "site", "cluster", "segments", "storage", "owner"],
+    columns: ["vendor", "site", "cluster", "segments", "storage"],
     labels: {
         vendor: "Vendor",
         site: "Site",
         cluster: "Cluster",
         segments: "Segments (VLAN)",
         storage: "Storage Name",
-        owner: "Owner",
     },
     valueOf(row, col) {
         switch (col) {
@@ -857,8 +855,6 @@ const LAYER2_TABLE = createTableContext({
                 return (row.cluster.segments || []).map((p) => p.vlan_id);
             case "storage":
                 return row.array.storage_name;
-            case "owner":
-                return row.cluster.owner || "";
             default:
                 return "";
         }
@@ -879,7 +875,7 @@ function l2SearchMatches(row, needle) {
         ...(array.networks || []).flatMap((p) => [p.vlan_id, p.segment]),
     ];
     if (cluster) {
-        hay.push(cluster.cluster_name, cluster.owner, ...(cluster.segments || []).flatMap((p) => [p.vlan_id, p.segment]));
+        hay.push(cluster.cluster_name, ...(cluster.segments || []).flatMap((p) => [p.vlan_id, p.segment]));
     }
     return hay.some((v) => String(v ?? "").toLowerCase().includes(needle));
 }
@@ -893,7 +889,6 @@ function l2RowSkeleton() {
         cell("cluster", "90px") +
         cell("segments", "200px") +
         cell("storage", "110px") +
-        cell("owner", "60px") +
         "</tr>"
     );
 }
@@ -916,10 +911,6 @@ function renderLayer2Pairs(pairs, { subnetLabel = "Segment" } = {}) {
     return `<div class="l2-pairs">${rows}</div>`;
 }
 
-function ownerClass(owner) {
-    return "owner-" + String(owner || "").toLowerCase().replace(/[^a-z0-9]+/g, "-");
-}
-
 // Returns true on success, false if the load failed.
 async function loadLayer2(showSkeleton = false) {
     const container = document.getElementById("l2List");
@@ -935,11 +926,7 @@ async function loadLayer2(showSkeleton = false) {
 
         // Toolbar filters apply to ROWS: a row is one attached cluster.
         const needle = l2SearchQuery.trim().toLowerCase();
-        let rows = l2Rows(arrays).filter(
-            (r) =>
-                (!l2Owner || r.cluster.owner === l2Owner) &&
-                (!needle || l2SearchMatches(r, needle))
-        );
+        let rows = l2Rows(arrays).filter((r) => !needle || l2SearchMatches(r, needle));
         LAYER2_TABLE.baseRows = rows;
         const columnFiltered = hasColumnFilters(LAYER2_TABLE);
         if (columnFiltered) rows = rows.filter((r) => rowPassesColumnFilters(LAYER2_TABLE, r));
@@ -947,7 +934,7 @@ async function loadLayer2(showSkeleton = false) {
         updateLayer2Count(rows.length);
 
         if (rows.length === 0) {
-            const filtering = needle || l2Owner || l2Site || columnFiltered;
+            const filtering = needle || l2Site || columnFiltered;
             container.innerHTML = emptyState(
                 ICONS.inbox,
                 filtering ? "No matches found" : "No clusters attached",
@@ -970,11 +957,6 @@ async function loadLayer2(showSkeleton = false) {
                     <td data-col="cluster">${escapeHTML(r.cluster.cluster_name)}</td>
                     <td data-col="segments" class="col-l2">${renderLayer2Pairs(r.cluster.segments)}</td>
                     <td data-col="storage" class="storage-name">${escapeHTML(r.array.storage_name)}</td>
-                    <td data-col="owner">${
-                        r.cluster.owner
-                            ? `<span class="badge-type ${ownerClass(r.cluster.owner)}">${escapeHTML(r.cluster.owner)}</span>`
-                            : '<span class="cell-muted">—</span>'
-                    }</td>
                 </tr>`;
             })
             .join("");
@@ -997,7 +979,6 @@ async function exportLayer2() {
         // Allocated = cluster rows only, matching the table (arrays with no
         // clusters are not shown).
         const params = new URLSearchParams({ status: "Allocated" });
-        if (l2Owner) params.append("owner", l2Owner);
         if (l2Site) params.append("site", l2Site);
         const qs = params.toString();
         const response = await fetch("/api/export/layer2-segments/csv" + (qs ? "?" + qs : ""));
@@ -1013,27 +994,8 @@ async function exportLayer2() {
     }
 }
 
-// Wire a .segmented tablist whose buttons carry data-value; onChange(value).
-function bindSegmentedFilter(id, onChange) {
-    const group = document.getElementById(id);
-    if (!group) return;
-    group.querySelectorAll(".segmented__tab").forEach((tab) => {
-        tab.addEventListener("click", () => {
-            group.querySelectorAll(".segmented__tab").forEach((t) => {
-                t.classList.toggle("active", t === tab);
-                t.setAttribute("aria-selected", String(t === tab));
-            });
-            onChange(tab.getAttribute("data-value") || "");
-        });
-    });
-}
-
 function initLayer2View() {
     bindTableTools(LAYER2_TABLE, { pickerId: "l2ColumnsPicker", buttonId: "l2ColumnsBtn", popoverId: "l2ColumnsPopover" });
-    bindSegmentedFilter("l2OwnerTabs", (v) => {
-        l2Owner = v;
-        loadLayer2(true);
-    });
     document.getElementById("l2SiteFilter").addEventListener("change", (e) => {
         l2Site = e.target.value;
         loadLayer2(true);

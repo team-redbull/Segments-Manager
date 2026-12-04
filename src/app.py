@@ -5,7 +5,9 @@ from fastapi.responses import HTMLResponse, Response, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
-from .config.settings import setup_logging, SITES, validate_site_networks, APP_VERSION
+from .config.settings import (
+    setup_logging, SITES, validate_site_networks, validate_layer2_config, APP_VERSION,
+)
 from .api.routes import router
 from .database import init_storage, close_storage
 from .auth.auth import is_authenticated
@@ -22,6 +24,7 @@ async def lifespan(app: FastAPI):
         logger.info("Validating site networks configuration...")
         validate_site_networks()
         logger.info("Site networks validation passed")
+        validate_layer2_config()
 
         await init_storage()
         logger.info(f"MongoDB storage initialized. Managing sites: {SITES}")

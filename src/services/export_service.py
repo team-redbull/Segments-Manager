@@ -163,7 +163,7 @@ class ExportService:
     # carved from. An array with no clusters exports its networks as
     # Available rows with no cluster and no segment.
     LAYER2_COLUMNS = [
-        'Vendor', 'Site', 'Storage Name', 'Cluster Name', 'Owner', 'Status',
+        'Vendor', 'Site', 'Storage Name', 'Cluster Name', 'Status',
         'VLAN ID', 'Segment', 'Array Network', 'Allocated At',
     ]
 
@@ -174,13 +174,11 @@ class ExportService:
     async def export_layer2_csv(
         site: Optional[str] = None,
         status: Optional[str] = None,
-        owner: Optional[str] = None,
     ) -> StreamingResponse:
         """Export layer 2 as CSV, one row per (array, cluster, VLAN).
 
-        status / owner filter ROWS like the UI does: Allocated = cluster rows,
-        Available = rows of arrays with no clusters; owner = that owner's
-        cluster rows."""
+        status filters ROWS: Allocated = cluster rows, Available = rows of
+        arrays with no clusters."""
         from .layer2_service import Layer2Service
 
         arrays = await Layer2Service.get_arrays(site=site)
@@ -191,20 +189,17 @@ class ExportService:
             networks = a.get('networks') or []
             clusters = a.get('clusters') or []
             if not clusters:
-                if want_status in (None, 'available') and owner is None:
+                if want_status in (None, 'available'):
                     rows.extend({**base, 'Status': 'Available', 'VLAN ID': n.get('vlan_id', ''),
                                  'Array Network': n.get('segment', '')} for n in networks)
                 continue
             if want_status not in (None, 'allocated'):
                 continue
             for c in clusters:
-                if owner is not None and c.get('owner') != owner:
-                    continue
                 for i, pair in enumerate(c.get('segments') or []):
                     rows.append({
                         **base,
                         'Cluster Name': c.get('cluster_name', ''),
-                        'Owner': c.get('owner') or '',
                         'Status': 'Allocated',
                         'VLAN ID': pair.get('vlan_id', ''),
                         'Segment': pair.get('segment', ''),

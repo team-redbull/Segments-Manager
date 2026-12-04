@@ -19,6 +19,8 @@ The suite is driven by environment variables (all optional):
 |----------|---------|---------|
 | `SEGMENTS_MANAGER_URL` | `http://127.0.0.1:8000` | Base URL of the running server |
 | `SEGMENTS_MANAGER_API_TOKEN` | `test-token` | API token sent as `Authorization: Bearer` on write requests — **must match the server's `API_TOKEN`** |
+| `LAYER2_CLUSTER_OFFSETS` | `2-254` | The layer 2 /24 offsets the server allocates — **must match the server's `LAYER2_CLUSTER_OFFSETS`** (same default) |
+| `LAYER2_EXCLUDED_SEGMENTS` | *(none)* | The server's per-array exclusions — **must match the server's**. The exclusions test runs only when it names `it-excluded-array`, with at least one CIDR inside `10.250.0.0/16`–`10.253.0.0/16` and within the offset range, e.g. `{"it-excluded-array": ["10.250.3.0/24", "10.251.5.0/24"]}`; otherwise it skips |
 
 The server under test must be configured with:
 

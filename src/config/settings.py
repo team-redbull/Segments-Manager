@@ -7,7 +7,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from .constants import SubnetConstraints
+from .constants import SubnetConstraints, LAYER2_VENDOR_PROFILES
 
 # Load .env for local development. Existing environment variables always take
 # precedence (load_dotenv never overrides them), so container/Helm deployments
@@ -61,6 +61,120 @@ MONGODB_LAYER3_COLLECTION = _LAYER3_COLLECTION_ENV or _LEGACY_COLLECTION_ENV or 
 # entries have a different shape and a different natural key (storage_name),
 # and their VLANs/subnets are NOT checked against the layer 3 segments.
 MONGODB_LAYER2_COLLECTION = os.getenv("MONGODB_LAYER2_COLLECTION", "layer2_segments")
+
+# Which /cluster_prefix offsets of a layer 2 network are handed to clusters,
+# as an inclusive "FIRST-LAST" range. For a PowerFlex /16 split into /24s the
+# offset is the third octet: "2-254" allocates 10.1.2.0/24 .. 10.1.254.0/24
+# and never touches .0, .1 or .255. Changing it never moves a cluster that is
+# already attached; it only decides where new clusters go. Validated at
+# startup against every vendor profile (validate_layer2_cluster_offsets).
+LAYER2_CLUSTER_OFFSETS_DEFAULT = "2-254"
+LAYER2_CLUSTER_OFFSETS_ENV = (os.getenv("LAYER2_CLUSTER_OFFSETS") or "").strip() or LAYER2_CLUSTER_OFFSETS_DEFAULT
+
+
+def parse_layer2_cluster_offsets(raw: str):
+    """Parse "FIRST-LAST" into (first, last, errors). Never raises; on any
+    error the default range is returned alongside the errors, and startup
+    refuses to run (validate_layer2_cluster_offsets)."""
+    default = tuple(int(x) for x in LAYER2_CLUSTER_OFFSETS_DEFAULT.split("-"))
+    parts = [p.strip() for p in raw.split("-")]
+    if len(parts) != 2 or not all(p.isdigit() for p in parts):
+        return (*default, [f"LAYER2_CLUSTER_OFFSETS={raw!r} is not FIRST-LAST, e.g. \"2-254\""])
+    first, last = int(parts[0]), int(parts[1])
+    errors = []
+    if first > last:
+        errors.append(f"LAYER2_CLUSTER_OFFSETS={raw!r}: FIRST ({first}) is greater than LAST ({last})")
+    for vendor, profile in LAYER2_VENDOR_PROFILES.items():
+        slots = 2 ** (profile["cluster_prefix"] - profile["network_prefix"])
+        if last >= slots:
+            errors.append(
+                f"LAYER2_CLUSTER_OFFSETS={raw!r}: LAST ({last}) is out of range for {vendor} — a "
+                f"/{profile['network_prefix']} holds {slots} /{profile['cluster_prefix']}s, offsets 0..{slots - 1}"
+            )
+    return (*(default if errors else (first, last)), errors)
+
+
+LAYER2_FIRST_CLUSTER_OFFSET, LAYER2_LAST_CLUSTER_OFFSET, _LAYER2_CLUSTER_OFFSETS_ERRORS = (
+    parse_layer2_cluster_offsets(LAYER2_CLUSTER_OFFSETS_ENV)
+)
+
+
+# Subnets of particular storage arrays that are never allocated, even though
+# they fall inside LAYER2_CLUSTER_OFFSETS — e.g. a /24 already in use outside
+# this service. JSON object, storage_name -> list of CIDRs:
+#   {"pflex-s1-01": ["10.1.5.0/24", "10.1.6.0/23"]}
+# A cluster takes the SAME offset in every network of its array, so excluding
+# 10.1.5.0/24 keeps offset 5 out of every network of that array (10.2.5.0/24,
+# ...). A CIDR wider than a cluster subnet excludes every offset it covers; one
+# narrower excludes the offset that contains it. A CIDR outside the array's
+# networks, or a storage name with no array, excludes nothing. Like the range,
+# it never moves an attached cluster.
+LAYER2_EXCLUDED_SEGMENTS_ENV = (os.getenv("LAYER2_EXCLUDED_SEGMENTS") or "").strip()
+
+
+def parse_layer2_excluded_segments(raw: str):
+    """Parse the exclusions into ({storage_name: (IPv4Network, ...)}, errors).
+    Never raises; startup refuses to run on any error."""
+    if not raw:
+        return {}, []
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as e:
+        return {}, [f"LAYER2_EXCLUDED_SEGMENTS is not valid JSON: {e}"]
+    if not isinstance(data, dict):
+        return {}, ['LAYER2_EXCLUDED_SEGMENTS must be a JSON object: {"<storage_name>": ["<cidr>", ...]}']
+    excluded, errors = {}, []
+    for storage_name, cidrs in data.items():
+        name = storage_name.strip()
+        if not name:
+            errors.append("LAYER2_EXCLUDED_SEGMENTS has an empty storage name")
+            continue
+        if not isinstance(cidrs, list):
+            errors.append(f"LAYER2_EXCLUDED_SEGMENTS['{name}'] must be a list of CIDRs")
+            continue
+        networks = []
+        for cidr in cidrs:
+            try:
+                net = ipaddress.ip_network(str(cidr).strip(), strict=True)
+            except ValueError as e:
+                errors.append(f"LAYER2_EXCLUDED_SEGMENTS['{name}']: {cidr!r} is not a valid network CIDR ({e})")
+                continue
+            if net.version != 4:
+                errors.append(f"LAYER2_EXCLUDED_SEGMENTS['{name}']: {cidr!r} is not IPv4")
+                continue
+            networks.append(net)
+        if name in excluded:
+            errors.append(f"LAYER2_EXCLUDED_SEGMENTS lists storage name '{name}' more than once")
+        excluded[name] = tuple(networks)
+    return excluded, errors
+
+
+LAYER2_EXCLUDED_SEGMENTS, _LAYER2_EXCLUDED_SEGMENTS_ERRORS = parse_layer2_excluded_segments(
+    LAYER2_EXCLUDED_SEGMENTS_ENV
+)
+
+
+def validate_layer2_config():
+    """Fail fast on a bad LAYER2_CLUSTER_OFFSETS or LAYER2_EXCLUDED_SEGMENTS
+    rather than allocate from subnets nobody configured."""
+    errors = _LAYER2_CLUSTER_OFFSETS_ERRORS + _LAYER2_EXCLUDED_SEGMENTS_ERRORS
+    if errors:
+        error_msg = (
+            "CRITICAL CONFIGURATION ERROR: layer 2 allocation config is invalid!\n"
+            + "\n".join(f"  - {e}" for e in errors)
+        )
+        print(f"ERROR: {error_msg}", file=sys.stderr)
+        raise ValueError(error_msg)
+    print(
+        f"INFO: Layer 2 cluster offsets: {LAYER2_FIRST_CLUSTER_OFFSET}-{LAYER2_LAST_CLUSTER_OFFSET}",
+        file=sys.stderr,
+    )
+    # Named in full: these subnets are unallocatable only because of this env.
+    for name, nets in sorted(LAYER2_EXCLUDED_SEGMENTS.items()):
+        print(
+            f"INFO: Layer 2 excluded segments for '{name}': {', '.join(str(n) for n in nets) or '(none)'}",
+            file=sys.stderr,
+        )
 
 # When true, skip TLS certificate verification for the MongoDB connection
 # (equivalent to "verify: false"). Keeps the connection encrypted but does not

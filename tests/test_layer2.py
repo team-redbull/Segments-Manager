@@ -7,16 +7,18 @@ each holding one /24 carved out of every network, on the same VLANs. Covers:
   * network validation, against the array itself and other arrays
   * independence from the layer 3 segments, and no site-pool containment
   * attach (allocate): carving, idempotency, many clusters per array, one
-    array per vendor per cluster (also under concurrency), owner conflict,
-    a full array
+    array per vendor per cluster (also under concurrency), a full array,
+    the configured offset range and per-array exclusions
   * release, delete, list filters, CSV export, auth
   * the served OpenAPI schema matches the API
 """
 
 import csv
 import io
+import json
 import ipaddress
 import itertools
+import os
 import random
 import uuid
 
@@ -26,6 +28,19 @@ import requests
 from conftest import API, BASE_URL, AUTH_HEADERS, TIMEOUT, next_vlan, cidr_for
 
 L2 = f"{API}/layer2-segments"
+
+# The /24 offsets the server hands to clusters — must match its
+# LAYER2_CLUSTER_OFFSETS (same variable, same default).
+FIRST_OFFSET, LAST_OFFSET = (
+    int(x) for x in (os.getenv("LAYER2_CLUSTER_OFFSETS") or "2-254").split("-")
+)
+CAPACITY = LAST_OFFSET - FIRST_OFFSET + 1
+
+# Per-array exclusions — must match the server's LAYER2_EXCLUDED_SEGMENTS. The
+# exclusions test runs only when it names EXCLUDED_ARRAY (see tests/README.md).
+EXCLUDED_ARRAY = "it-excluded-array"
+EXCLUDED_NETWORKS = ["10.250.0.0/16", "10.251.0.0/16", "10.252.0.0/16", "10.253.0.0/16"]
+EXCLUDED = json.loads(os.getenv("LAYER2_EXCLUDED_SEGMENTS") or "{}").get(EXCLUDED_ARRAY)
 
 # Layer 2 has no site-pool rule. Each test /16 is unique to the run: a random
 # start keeps a crashed run's leftovers from colliding with the next one.
@@ -57,10 +72,10 @@ def _get(storage):
     return requests.get(f"{L2}/by-storage-name", params={"storage_name": storage}, timeout=TIMEOUT)
 
 
-def _allocate(cluster, storage, site="site1", owner="OCP", vendor="PowerFlex"):
+def _allocate(cluster, storage, site="site1", vendor="PowerFlex"):
     return requests.post(
         f"{L2}/allocate",
-        json={"cluster_name": cluster, "site": site, "vendor": vendor, "storage_name": storage, "owner": owner},
+        json={"cluster_name": cluster, "site": site, "vendor": vendor, "storage_name": storage},
         headers=AUTH_HEADERS, timeout=TIMEOUT,
     )
 
@@ -122,7 +137,7 @@ class TestArrayCreate:
         assert a["networks"] == nets  # order and pairing preserved
         assert a["clusters"] == []
         assert a["status"] == "Available"
-        assert a["capacity"] == 254 and a["free"] == 253
+        assert a["capacity"] == CAPACITY and a["free"] == CAPACITY
 
         listed = requests.get(L2, params={"storage_name": storage}, timeout=TIMEOUT).json()
         assert [x["storage_name"] for x in listed] == [storage]
@@ -235,17 +250,17 @@ class TestAttach:
         assert array_factory(storage_name=storage, networks=nets).status_code == 200
 
         cluster = _cluster()
-        r = _allocate(cluster, storage, owner="Redbull")
+        r = _allocate(cluster, storage)
         assert r.status_code == 200, r.text
         data = r.json()
-        assert data["cluster_name"] == cluster and data["owner"] == "Redbull"
+        assert data["cluster_name"] == cluster and "owner" not in data
         assert data["storage_name"] == storage and data["vendor"] == "PowerFlex" and data["allocated_at"]
         assert [p["vlan_id"] for p in data["segments"]] == [n["vlan_id"] for n in nets]
         assert [ipaddress.ip_network(p["segment"]).prefixlen for p in data["segments"]] == [24] * 4
-        assert [_offset(p["segment"], n["segment"]) for p, n in zip(data["segments"], nets)] == [1, 1, 1, 1]  # offset 0 (x.x.0.0/24) is never allocated
+        assert [_offset(p["segment"], n["segment"]) for p, n in zip(data["segments"], nets)] == [FIRST_OFFSET] * 4  # the bottom of the configured range
 
         a = _get(storage).json()
-        assert a["status"] == "Allocated" and a["free"] == 253
+        assert a["status"] == "Allocated" and a["free"] == CAPACITY - 1
         assert a["clusters"][0]["segments"] == data["segments"]
 
     def test_many_clusters_share_an_array_vlans_repeat(self, array_factory):
@@ -256,38 +271,17 @@ class TestAttach:
         for i, data in enumerate(results):
             # same VLANs for every cluster, a different /24 each, aligned across networks
             assert [p["vlan_id"] for p in data["segments"]] == [n["vlan_id"] for n in nets]
-            assert {_offset(p["segment"], n["segment"]) for p, n in zip(data["segments"], nets)} == {i + 1}
+            assert {_offset(p["segment"], n["segment"]) for p, n in zip(data["segments"], nets)} == {FIRST_OFFSET + i}
         assert len(_get(storage).json()["clusters"]) == 3
 
-    def test_attach_is_idempotent_and_owner_conflict_is_409(self, array_factory):
+    def test_attach_is_idempotent(self, array_factory):
         storage = _storage()
         assert array_factory(storage_name=storage).status_code == 200
         cluster = _cluster()
-        first = _allocate(cluster, storage, owner="OCP").json()
-        again = _allocate(cluster, storage, owner="OCP")
+        first = _allocate(cluster, storage).json()
+        again = _allocate(cluster, storage)
         assert again.status_code == 200 and again.json()["segments"] == first["segments"]
-        assert _allocate(cluster, storage, owner="Redbull").status_code == 409
         assert len(_get(storage).json()["clusters"]) == 1
-
-    def test_any_owner_is_accepted_and_matched_exactly(self, array_factory):
-        storage = _storage()
-        assert array_factory(storage_name=storage).status_code == 200
-        cluster = _cluster()
-        r = _allocate(cluster, storage, owner="Storage-Team_2")
-        assert r.status_code == 200, r.text
-        assert r.json()["owner"] == "Storage-Team_2"
-        # exact match, case included: a different casing is a different owner
-        assert _allocate(cluster, storage, owner="storage-team_2").status_code == 409
-        listed = requests.get(L2, params={"owner": "Storage-Team_2"}, timeout=TIMEOUT).json()
-        assert storage in {a["storage_name"] for a in listed}
-
-    @pytest.mark.parametrize("owner", ["", "   ", "has space", "bad/char", "x" * 101])
-    def test_bad_owner_400(self, array_factory, owner):
-        storage = _storage()
-        assert array_factory(storage_name=storage).status_code == 200
-        r = _allocate(_cluster(), storage, owner=owner)
-        assert r.status_code == 400, r.text
-        assert _get(storage).json()["clusters"] == []
 
     def test_one_array_per_vendor_per_cluster(self, array_factory):
         s1, s2 = _storage(), _storage()
@@ -339,16 +333,56 @@ class TestAttach:
         storage = _storage()
         assert array_factory(storage_name=storage).status_code == 200
         session = requests.Session()
-        for i in range(254):
+        for i in range(CAPACITY):
             r = session.post(
                 f"{L2}/allocate",
                 json={"cluster_name": f"it-fill-{i}", "site": "site1", "vendor": "PowerFlex",
-                      "storage_name": storage, "owner": "OCP"},
+                      "storage_name": storage},
                 headers=AUTH_HEADERS, timeout=TIMEOUT,
             )
             assert r.status_code == 200, (i, r.text)
         assert _get(storage).json()["free"] == 0
         assert _allocate(_cluster(), storage).status_code == 503
+
+    @pytest.mark.skipif(not EXCLUDED, reason=f"LAYER2_EXCLUDED_SEGMENTS does not name {EXCLUDED_ARRAY}")
+    def test_excluded_segments_are_skipped(self, array_factory):
+        # a crashed run's leftover array would block the create
+        got = _get(EXCLUDED_ARRAY)
+        if got.status_code == 200:
+            for c in got.json()["clusters"]:
+                _release(EXCLUDED_ARRAY, c["cluster_name"])
+            _delete(EXCLUDED_ARRAY)
+
+        nets = [{"vlan_id": next(_vlan_counter), "segment": n} for n in EXCLUDED_NETWORKS]
+        r = array_factory(storage_name=EXCLUDED_ARRAY, networks=nets)
+        assert r.status_code == 200, r.text
+
+        # an excluded CIDR keeps every offset it overlaps out of EVERY network
+        excluded = set()
+        for cidr in EXCLUDED:
+            sub = ipaddress.ip_network(cidr)
+            for n in EXCLUDED_NETWORKS:
+                net = ipaddress.ip_network(n)
+                if sub.overlaps(net):
+                    base = int(net.network_address)
+                    lo = max(int(sub.network_address), base) - base
+                    hi = min(int(sub.broadcast_address), int(net.broadcast_address)) - base
+                    excluded.update(range(lo >> 8, (hi >> 8) + 1))
+        in_range = range(FIRST_OFFSET, LAST_OFFSET + 1)
+        allowed = [o for o in in_range if o not in excluded]
+        excluded_in_range = excluded.intersection(in_range)
+        assert excluded_in_range, "configure an exclusion inside LAYER2_CLUSTER_OFFSETS"
+        a = _get(EXCLUDED_ARRAY).json()
+        assert a["capacity"] == len(allowed) and a["free"] == len(allowed)
+
+        # allocate until past the highest excluded offset: none is handed out
+        last = max(excluded_in_range)
+        want = [o for o in allowed if o < last] + [o for o in allowed if o > last][:1]
+        got = []
+        for _ in want:
+            data = _allocate(_cluster(), EXCLUDED_ARRAY).json()
+            got.append({_offset(p["segment"], n["segment"]) for p, n in zip(data["segments"], nets)})
+        assert got == [{o} for o in want]
 
     def test_site_or_vendor_mismatch_400(self, array_factory):
         storage = _storage()
@@ -360,10 +394,11 @@ class TestAttach:
         assert _release("no-such-array", "c").status_code == 404
 
     @pytest.mark.parametrize("body", [
-        {"cluster_name": "c", "site": "site1", "vendor": "PowerFlex", "owner": "OCP"},
-        {"cluster_name": "c", "site": "site1", "storage_name": "s", "owner": "OCP"},
-        {"cluster_name": "c", "site": "site1", "vendor": "PowerFlex", "storage_name": "s"},
-        {"cluster_name": "c", "site": "site1", "vendor": "PowerFlex", "storage_name": "s", "owner": "OCP", "type": "HC"},
+        {"cluster_name": "c", "site": "site1", "vendor": "PowerFlex"},
+        {"cluster_name": "c", "site": "site1", "storage_name": "s"},
+        {"cluster_name": "c", "site": "site1", "vendor": "PowerFlex", "storage_name": "s", "type": "HC"},
+        # owner was retired: a caller still sending it is told so, not ignored
+        {"cluster_name": "c", "site": "site1", "vendor": "PowerFlex", "storage_name": "s", "owner": "OCP"},
     ])
     def test_allocate_bad_body_422(self, body):
         r = requests.post(f"{L2}/allocate", json=body, headers=AUTH_HEADERS, timeout=TIMEOUT)
@@ -376,19 +411,18 @@ class TestAttach:
 
 
 class TestListFilters:
-    def test_status_owner_and_cluster_filters(self, array_factory):
+    def test_status_and_cluster_filters(self, array_factory):
         empty, used = _storage(), _storage()
         assert array_factory(storage_name=empty).status_code == 200
         assert array_factory(storage_name=used).status_code == 200
         cluster = _cluster()
-        _allocate(cluster, used, owner="Redbull")
+        _allocate(cluster, used)
 
         def names(**params):
             return {a["storage_name"] for a in requests.get(L2, params=params, timeout=TIMEOUT).json()}
 
         assert empty in names(status="available") and used not in names(status="available")
         assert used in names(status="Allocated") and empty not in names(status="Allocated")
-        assert used in names(owner="Redbull") and empty not in names(owner="Redbull")
         assert names(cluster_name=cluster) == {used}
 
 
@@ -422,7 +456,9 @@ class TestExportAuthAndSchema:
         d = r.json()
         schemas = d["components"]["schemas"]
         assert set(schemas["Layer2AllocationRequest"]["required"]) == {
-            "cluster_name", "site", "vendor", "storage_name", "owner"}
+            "cluster_name", "site", "vendor", "storage_name"}
+        assert "owner" not in schemas["Layer2AllocationRequest"]["properties"]
+        assert "owner" not in schemas["Layer2AllocationResponse"]["properties"]
         assert set(schemas["Layer2Release"]["required"]) == {"storage_name", "cluster_name"}
         assert set(schemas["Layer2Array"]["required"]) == {"vendor", "site", "storage_name", "networks"}
         delete = d["paths"]["/api/layer2-segments"]["delete"]

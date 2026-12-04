@@ -136,11 +136,11 @@ API_TOKEN=change-me-to-a-long-random-secret   # REQUIRED — the only credential
 | GET  | `/api/stats` | Per-site `total_segments` and `allocated` count |
 | GET  | `/api/health` | Health check (MongoDB connectivity) |
 | GET  | `/api/export/segments/{csv,excel}` | Export segments |
-| GET  | `/api/layer2-segments` | List storage arrays with their attached clusters (filter by `site`, `status`, `vendor`, `owner`, `storage_name`, `cluster_name`) |
+| GET  | `/api/layer2-segments` | List storage arrays with their attached clusters (filter by `site`, `status`, `vendor`, `storage_name`, `cluster_name`) |
 | GET  | `/api/layer2-segments/by-storage-name?storage_name=` | Get one storage array |
 | POST | `/api/layer2-segments` | Create a storage array `{vendor, site, storage_name, networks: [{vlan_id, segment}]}` — PowerFlex: exactly four VLAN → /16 networks *(auth)* |
 | DELETE | `/api/layer2-segments?storage_name=` | Delete a storage array with no clusters attached *(auth)* |
-| POST | `/api/layer2-segments/allocate` | Attach a cluster `{cluster_name, site, vendor, storage_name, owner}` — carves a /24 out of each of the array's /16s, on the same VLANs; idempotent per (array, cluster); a cluster is on one array per vendor (409 otherwise), 409 on a different owner (owner is any name, matched exactly), 503 when full *(auth)* |
+| POST | `/api/layer2-segments/allocate` | Attach a cluster `{cluster_name, site, vendor, storage_name}` — carves a /24 out of each of the array's /16s, on the same VLANs; idempotent per (array, cluster); a cluster is on one array per vendor (409 otherwise), 503 when full *(auth)* |
 | POST | `/api/layer2-segments/release` | Detach a cluster `{storage_name, cluster_name}`; its /24s become free (idempotent) *(auth)* |
 | GET  | `/api/export/layer2-segments/csv` | Export layer 2, one row per array × cluster × VLAN |
 
@@ -229,13 +229,12 @@ network, on the same VLANs:
   "clusters": [
     {
       "cluster_name": "ocp4-prod-a",
-      "owner": "OCP",
       "allocated_at": "2026-11-30T18:00:00Z",
       "segments": [
-        {"vlan_id": 7,   "segment": "10.1.1.0/24"},
-        {"vlan_id": 42,  "segment": "10.2.1.0/24"},
-        {"vlan_id": 108, "segment": "10.3.1.0/24"},
-        {"vlan_id": 215, "segment": "10.4.1.0/24"}
+        {"vlan_id": 7,   "segment": "10.1.2.0/24"},
+        {"vlan_id": 42,  "segment": "10.2.2.0/24"},
+        {"vlan_id": 108, "segment": "10.3.2.0/24"},
+        {"vlan_id": 215, "segment": "10.4.2.0/24"}
       ]
     }
   ]
@@ -244,8 +243,11 @@ network, on the same VLANs:
 
 Array VLANs are unique per site and array networks never overlap; both are validated only against
 other arrays (not the `segments` collection), with no site-pool rule. The API also serves `status`
-(Allocated while any cluster is attached), `capacity` and `free`. The first and last /24 of each
-network (`10.1.0.0/24`, `10.1.255.0/24`) are never allocated, so a PowerFlex array holds 254 clusters.
+(Allocated while any cluster is attached), `capacity` and `free`. Cluster /24s are carved only from
+the offsets in `LAYER2_CLUSTER_OFFSETS` (default `2-254`: `10.1.2.0/24` .. `10.1.254.0/24`), so by default
+a PowerFlex array holds 253 clusters. `LAYER2_EXCLUDED_SEGMENTS` (JSON, storage name → CIDRs) keeps more
+subnets of a particular array out of allocation. A cluster takes the same /24 offset in every network,
+so excluding `10.1.5.0/24` keeps offset 5 out of all four networks of that array.
 
 ---
 
