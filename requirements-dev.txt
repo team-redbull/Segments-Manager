@@ -1,0 +1,6 @@
+-r requirements.txt
+# The dead-code check (CI's `check` job; the commands are in README.md, "Dead-code check").
+# deptry maps imports to the packages above, so it needs them installed beside it.
+deptry==0.25.1
+ruff==0.17.6
+vulture==2.16

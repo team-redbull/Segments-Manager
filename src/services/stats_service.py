@@ -1,9 +1,7 @@
 import logging
 from typing import List, Dict, Any
 from datetime import datetime
-from fastapi import HTTPException
 
-from ..utils.database_utils import DatabaseUtils
 from ..utils.database.statistics_utils import StatisticsUtils
 from ..config.settings import SITES, APP_VERSION
 from ..utils.error_handlers import handle_db_errors, retry_on_network_error

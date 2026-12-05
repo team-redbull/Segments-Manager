@@ -14,7 +14,6 @@ logger = logging.getLogger(__name__)
 
 CACHE_KEY_SEGMENTS = "segments"
 CACHE_TTL_SHORT = 60       # 1 minute — segments list
-CACHE_TTL_LONG = 3600      # 1 hour  — static data
 
 _cache: Dict[str, Dict[str, Any]] = {
     CACHE_KEY_SEGMENTS: {"data": None, "timestamp": 0, "ttl": CACHE_TTL_SHORT},

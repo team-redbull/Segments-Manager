@@ -85,6 +85,23 @@ The server under test must be configured with
 `SITE_NETWORKS='{"site1": {"pool": "192.10.0.0/16", "pool-exceptions": ["172.20.4.0/22"]}, "site2": {"pool": "193.51.0.0/16"}, "site3": {"pool": "194.52.0.0/16"}}'`. To test the container image, run a
 throwaway MongoDB + the image on a shared podman network (see `tests/README.md`).
 
+### Dead-code check (CI gates the image build on it)
+
+`.github/workflows/build.yml`'s `check` job runs these on every push, and `build` needs
+it, so an unused import, variable, function or dependency never becomes an image. Run
+them before pushing (Python 3.11; settings in `pyproject.toml`, which holds tool
+settings only):
+
+```bash
+pip install -r requirements-dev.txt   # requirements.txt + ruff, vulture, deptry (exact pins)
+ruff check && vulture && deptry .
+```
+
+Delete what they flag. Code a framework reaches by decorator or by name (routes and
+middleware, Pydantic validators and fields, pytest fixtures) goes in `[tool.vulture]`'s
+`ignore_decorators` / `ignore_names`, a dependency only another package loads in
+`[tool.deptry.per_rule_ignores]`, each with a one-line reason.
+
 ### Container Deployment (Podman)
 
 ```bash
@@ -137,7 +154,9 @@ Chart in `deploy/helm/`. Set `mongodb.url` (stored in a generated Secret) or poi
 ```
 segments_2/
 ├── main.py                 # Entry point (delegates to src/run.py)
-├── requirements.txt        # fastapi, uvicorn, pydantic, motor, pymongo, pandas, openpyxl, python-multipart
+├── requirements.txt        # fastapi, uvicorn, pydantic, motor, pymongo, pandas, openpyxl, python-dotenv
+├── requirements-dev.txt    # requirements.txt + the dead-code check (ruff, vulture, deptry)
+├── pyproject.toml          # settings of those three tools only (not a package)
 ├── Dockerfile
 ├── .env.example
 ├── run.sh                  # Podman deployment script
@@ -149,7 +168,7 @@ segments_2/
 │   ├── api/routes.py       # All REST endpoints
 │   ├── config/
 │   │   ├── settings.py     # Env vars, site-prefix parsing & validation, logging
-│   │   └── constants.py    # Cache TTLs, VLAN/subnet/field constraints, thresholds
+│   │   └── constants.py    # Layer 2 vendor profiles, the UPI type, subnet/field constraints
 │   │
 │   ├── database/           # MongoDB layer
 │   │   ├── __init__.py         # Public API: init/close_storage + segment ops
@@ -292,9 +311,11 @@ VLAN uniqueness is enforced both at the app level (`check_vlan_exists(site, vlan
 ## Dependencies
 
 **Python 3.11+**. Key packages (`requirements.txt`):
-`fastapi`, `uvicorn[standard]`, `pydantic` (v2), `python-multipart`, `pandas`, `openpyxl`, `motor`, `pymongo`, `python-dotenv` (loads `.env` for local dev; real env vars take precedence).
+`fastapi`, `uvicorn[standard]`, `pydantic` (v2), `pandas`, `openpyxl`, `motor`, `pymongo`, `python-dotenv` (loads `.env` for local dev; real env vars take precedence).
 
-`pytest` is used for tests (install separately if not present).
+No route takes a form or a file upload, so `python-multipart` is not installed: a route that declares `Form(...)` or `File(...)` must add it back to `requirements.txt` (FastAPI refuses to start without it).
+
+`pytest` is used for tests (install separately if not present). `requirements-dev.txt` adds the dead-code check (see "Dead-code check" above).
 
 > Note: the pinned `pydantic`/`pandas` versions build cleanly on Python 3.11 (the container base). They do **not** build on Python 3.14 — use the container or a 3.11 venv for a faithful environment.
 

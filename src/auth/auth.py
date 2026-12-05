@@ -3,7 +3,7 @@ import sys
 import secrets
 import logging
 
-from starlette.requests import Request
+from fastapi import Request
 
 logger = logging.getLogger(__name__)
 

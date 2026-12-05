@@ -3,7 +3,6 @@ import io
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
 import pandas as pd
-from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
 from ..database import segment_clusters
