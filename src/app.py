@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, Response, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -11,7 +11,6 @@ from .config.settings import (
 from .api.routes import router
 from .database import init_storage, close_storage
 from .auth.auth import is_authenticated
-import os
 
 # Setup logging
 logger = setup_logging()

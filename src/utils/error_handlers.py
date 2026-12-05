@@ -7,7 +7,7 @@ network failures, and other edge cases.
 
 import logging
 import asyncio
-from typing import Callable, Any, Optional
+from typing import Callable
 from functools import wraps
 from fastapi import HTTPException
 
@@ -16,11 +16,6 @@ logger = logging.getLogger(__name__)
 
 class NetworkTimeoutError(Exception):
     """Custom exception for network timeouts"""
-    pass
-
-
-class ConcurrentModificationError(Exception):
-    """Custom exception for concurrent modification conflicts"""
     pass
 
 
@@ -91,128 +86,6 @@ def handle_db_errors(func: Callable):
             )
 
     return wrapper
-
-
-def handle_concurrent_modification():
-    """Context manager to handle concurrent modification detection."""
-    class ConcurrentModificationHandler:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc_val, exc_tb):
-            if exc_type == ConcurrentModificationError:
-                logger.warning("Concurrent modification detected")
-                raise HTTPException(
-                    status_code=409,
-                    detail="Resource was modified by another request. Please refresh and try again."
-                )
-            return False
-
-    return ConcurrentModificationHandler()
-
-
-def log_slow_operations(threshold_seconds: float = 2.0):
-    """Decorator to log operations that take longer than threshold."""
-    def decorator(func: Callable):
-        @wraps(func)
-        async def wrapper(*args, **kwargs):
-            import time
-            start_time = time.time()
-            try:
-                result = await func(*args, **kwargs)
-                return result
-            finally:
-                elapsed_time = time.time() - start_time
-                if elapsed_time > threshold_seconds:
-                    logger.warning(
-                        f"Slow operation detected: {func.__name__} took {elapsed_time:.2f}s "
-                        f"(threshold: {threshold_seconds}s)"
-                    )
-
-        return wrapper
-    return decorator
-
-
-def safe_int_conversion(value: Any, field_name: str = "value", min_val: int = None, max_val: int = None) -> int:
-    """Safely convert value to integer with validation."""
-    try:
-        int_val = int(value)
-
-        if min_val is not None and int_val < min_val:
-            raise HTTPException(
-                status_code=400,
-                detail=f"{field_name} must be at least {min_val}, got {int_val}"
-            )
-
-        if max_val is not None and int_val > max_val:
-            raise HTTPException(
-                status_code=400,
-                detail=f"{field_name} must be at most {max_val}, got {int_val}"
-            )
-
-        return int_val
-
-    except (ValueError, TypeError):
-        raise HTTPException(
-            status_code=400,
-            detail=f"{field_name} must be a valid integer, got '{value}'"
-        )
-
-
-def safe_list_access(lst: list, index: int, default: Any = None) -> Any:
-    """Safely access list element with bounds checking."""
-    try:
-        return lst[index]
-    except (IndexError, TypeError):
-        return default
-
-
-def safe_dict_access(dct: dict, key: str, default: Any = None, required: bool = False) -> Any:
-    """Safely access dictionary key with optional requirement."""
-    if key not in dct and required:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Required field '{key}' is missing"
-        )
-    return dct.get(key, default)
-
-
-def chunk_list(lst: list, chunk_size: int):
-    """Split list into chunks for batch processing."""
-    for i in range(0, len(lst), chunk_size):
-        yield lst[i:i + chunk_size]
-
-
-async def batch_process_with_retry(
-    items: list,
-    process_func: Callable,
-    batch_size: int = 10,
-    max_retries: int = 3
-) -> list:
-    """Process items in batches with retry logic."""
-    results = []
-
-    for batch in chunk_list(items, batch_size):
-        batch_results = []
-
-        for item in batch:
-            for attempt in range(max_retries + 1):
-                try:
-                    result = await process_func(item)
-                    batch_results.append(result)
-                    break
-
-                except Exception as e:
-                    if attempt < max_retries:
-                        logger.warning(f"Batch processing error (attempt {attempt + 1}): {e}")
-                        await asyncio.sleep(0.5 * (attempt + 1))
-                    else:
-                        logger.error(f"Batch processing failed for item after {max_retries} retries: {e}")
-                        batch_results.append({"error": str(e), "item": item})
-
-        results.extend(batch_results)
-
-    return results
 
 
 def db_operation(operation_name: str, threshold_ms: int = 1000, max_retries: int = 3):

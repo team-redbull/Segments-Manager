@@ -1,0 +1,36 @@
+# Tool settings only: the app installs from requirements.txt, never from here.
+# These three tools are the dead-code check CI's `check` job runs before the
+# image build (README.md, "Dead-code check").
+
+[tool.ruff.lint]
+# Only unused imports and unused local variables; the code is not formatted or
+# linted otherwise.
+select = ["F401", "F841"]
+
+[tool.vulture]
+paths = ["main.py", "src", "scripts", "tests"]
+ignore_decorators = [
+    # FastAPI calls routes and middleware by decorator, never by name.
+    "@app.*",
+    "@router.*",
+    # Pydantic runs validators when it builds the model.
+    "@model_validator",
+    # pytest injects fixtures by parameter name.
+    "@pytest.fixture",
+]
+ignore_names = [
+    # Pydantic reads the class config; FastAPI serializes every response field.
+    "model_config",
+    "allocated_at",
+    # FastAPI calls app.openapi() to build /openapi.json.
+    "openapi",
+    # openpyxl reads a column's width when pandas saves the workbook.
+    "width",
+    # unconfirmed: the owner decides. Never applied, but CLAUDE.md ("Notes for
+    # Claude", 7) offers it as the combined service-method decorator.
+    "db_operation",
+]
+
+[tool.deptry.per_rule_ignores]
+# pandas loads it by name: ExcelWriter(engine="openpyxl") in export_service.py.
+DEP002 = ["openpyxl"]

@@ -597,13 +597,6 @@ def get_site_pool_exceptions(site: str):
     return SITE_POOL_EXCEPTIONS.get(canonical, frozenset()) if canonical else frozenset()
 
 
-def get_site_networks(site: str):
-    """Return the site's raw topology dict (pool, pool-exceptions, ...), or None
-    if the site is unknown."""
-    canonical = resolve_site(site)
-    return SITE_NETWORKS.get(canonical) if canonical else None
-
-
 # Logging Configuration
 # Not configurable. Derived from the package root so the one constant is correct
 # in both places the app runs: `/app/data/segments_manager.log` in the container

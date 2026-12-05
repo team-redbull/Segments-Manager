@@ -10,7 +10,32 @@ permissions:
   packages: write
 
 jobs:
+  # Unused code never becomes an image: `build` needs this job. The settings are
+  # in pyproject.toml; README.md ("Dead-code check") has the commands to run locally.
+  check:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"        # what the image runs
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Unused imports and variables (ruff)
+        run: ruff check
+      - name: Unused code (vulture)
+        run: vulture
+      - name: Unused and undeclared dependencies (deptry)
+        run: deptry .
+
   build:
+    needs: [check]
     if: github.event_name == 'push'
     uses: team-redbull/.github/.github/workflows/ghcr-build-push.yml@main
     with:

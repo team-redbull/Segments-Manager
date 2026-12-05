@@ -7,7 +7,7 @@ reducing boilerplate and ensuring consistent logging across the application.
 import logging
 import time
 from functools import wraps
-from typing import Callable, Any
+from typing import Callable
 
 
 def log_operation_timing(operation_name: str = None, threshold_ms: int = 100):

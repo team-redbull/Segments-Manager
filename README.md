@@ -188,6 +188,25 @@ The suite skips (rather than fails) if the server is unreachable, and cleans up
 every segment and allocation it creates. To run against the container image with
 a throwaway MongoDB, see [`tests/README.md`](tests/README.md).
 
+### Dead-code check
+
+CI's `check` job fails a push that adds an unused import, variable, function or
+dependency, and the image is built only when it passes. Run the same commands
+locally (Python 3.11; settings in `pyproject.toml`):
+
+```bash
+pip install -r requirements-dev.txt   # requirements.txt + ruff, vulture, deptry
+ruff check      # unused imports (F401) and local variables (F841)
+vulture         # unused functions, classes, attributes and variables
+deptry .        # unused or undeclared dependencies in requirements.txt
+```
+
+Code a framework reaches by decorator or by name (a FastAPI route or middleware,
+a Pydantic validator, a pytest fixture) is not flagged. When vulture flags such a
+name, add it to `ignore_names` or `ignore_decorators` under `[tool.vulture]` in
+`pyproject.toml` with a one-line reason; a dependency only another package loads
+goes under `[tool.deptry.per_rule_ignores]`, likewise with a reason.
+
 ---
 
 ## 📦 Data Model

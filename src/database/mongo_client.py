@@ -8,7 +8,6 @@ import logging
 from datetime import timezone
 from typing import Optional
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase, AsyncIOMotorCollection
-from fastapi import HTTPException
 
 from ..config.settings import (
     MONGODB_URL,
